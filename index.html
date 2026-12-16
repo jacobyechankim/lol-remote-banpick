@@ -166,11 +166,12 @@ function renderLoading(main) {
       ${started ? '<div class="gtime" id="gtime"></div>' : ''}
       ${!started && L.window ? '<div id="gauges" class="gauges"></div>' : ''}
       ${L.window
-        ? '<img id="lshot" class="lshot" alt="게임 화면"><div class="hint" id="shotmsg">PC 게임 화면 실시간 · 누르면 크게</div>'
+        ? '<img id="lshot" class="lshot" alt="게임 화면"><div class="hint" id="shotmsg">PC 게임 화면 실시간 · 누르면 크게</div><button class="sm gold" id="focusbtn" hidden>PC에서 게임 창 앞으로 가져오기</button>'
         : '<div class="hint">게임 창이 뜨면 로딩 게이지와 게임 화면이 여기에 나와요</div>'}
     </div>`;
     const img = $('#lshot');
     if (img) { img.onclick = () => img.requestFullscreen && img.requestFullscreen(); if (!shotLoop.on) shotLoop(); }
+    const fbtn = $('#focusbtn'); if (fbtn) fbtn.onclick = focusGame;
   }
   const gt = $('#gtime');
   if (gt && started) gt.textContent = fmtTime(L.gameTime);
@@ -208,6 +209,15 @@ const SHOT_WHY = {
   'no-game': '게임 화면을 기다리는 중…',
 };
 const SHOT_EVERY = 1000;
+// PC 에서 게임 창을 맨 앞으로 (로딩 중엔 서버가 자동으로도 함)
+async function focusGame() {
+  const fb = $('#focusbtn'); if (fb) fb.disabled = true;
+  try {
+    const r = await fetch('/api/focus-game', { method: 'POST', credentials: 'same-origin' }).then(r => r.json());
+    toast(r.ok ? '게임 창을 맨 앞으로 가져왔어요' : '게임 창을 앞으로 가져오지 못했어요 (PC에서 직접 눌러주세요)');
+  } catch (e) { toast('요청 실패: ' + e.message); }
+  if (fb) fb.disabled = false;
+}
 let shotUrl = null;
 async function shotLoop() {
   if (!$('#lshot')) { shotLoop.on = false; return; }
@@ -225,11 +235,13 @@ async function shotLoop() {
       if (shotUrl) URL.revokeObjectURL(shotUrl);
       shotUrl = url;
       if (msg) msg.textContent = (mini ? 'PC 미니맵 실시간' : 'PC 게임 화면 실시간') + ' · 1초마다 · 누르면 크게';
+      const fb = $('#focusbtn'); if (fb) fb.hidden = true;
       wait = Math.max(0, SHOT_EVERY - (Date.now() - t0));
     } else {
       const why = (await r.text()).trim();
       if (img) img.style.opacity = 0.35;
       if (msg) msg.textContent = SHOT_WHY[why] || '게임 화면을 받을 수 없어요';
+      const fb = $('#focusbtn'); if (fb) fb.hidden = !(why === 'not-front' || why === 'minimized');
       wait = 1000;
     }
   } catch (e) { wait = 2000; }

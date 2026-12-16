@@ -35,6 +35,32 @@ public static class GameWin {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+    // 게임 창을 맨 앞으로. Windows 는 다른 프로그램이 앞 창을 빼앗는 것을 막으므로
+    // 1) 현재 맨 앞 창의 입력 스레드에 잠깐 붙어서 시도, 2) 안 되면 Alt 키를 한 번 눌렀다 떼고 다시 시도
+    public static bool Focus(IntPtr h) {
+        if (h == IntPtr.Zero) return false;
+        if (IsIconic(h)) ShowWindow(h, 9);   // SW_RESTORE
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt == 1) { keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); }
+            IntPtr fg = GetForegroundWindow();
+            uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, IntPtr.Zero);
+            uint me = GetCurrentThreadId();
+            bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            if (attached) AttachThreadInput(me, fgThread, false);
+            if (GetForegroundWindow() == h) return true;
+        }
+        return false;
+    }
 }
 "@
 [void][GameWin]::SetProcessDPIAware()
@@ -197,6 +223,7 @@ function Get-LoadingInfo {
 # 대신 게임 창이 맨 앞이 아니면 찍지 않아서 다른 창(메신저, 브라우저 등)이 폰으로 가지 않게 함
 # 이유는 $script:ShotWhy 에 남김: no-game / minimized / not-front
 $script:ShotGate = @{ at = [datetime]::MinValue; ok = $false; started = $false }
+$script:AutoFocusAt = [datetime]::MinValue
 
 # 게임 설정(game.cfg)의 미니맵 크기/위치
 # 크기: MinimapScale 2.4, 1080p 에서 테두리 포함 약 286px(화면 높이의 26.5%)로 실측.
@@ -226,8 +253,16 @@ function Get-GameBitmap([switch]$MinimapOnly) {
     if (-not $script:ShotGate.ok) { return $null }
     $h = [GameWin]::FindWindow('RiotWindowClass', [NullString]::Value)
     if ($h -eq [IntPtr]::Zero) { return $null }
-    if ([GameWin]::IsIconic($h)) { $script:ShotWhy = 'minimized'; return $null }
-    if ([GameWin]::GetForegroundWindow() -ne $h) { $script:ShotWhy = 'not-front'; return $null }
+    if ([GameWin]::IsIconic($h) -or [GameWin]::GetForegroundWindow() -ne $h) {
+        $script:ShotWhy = if ([GameWin]::IsIconic($h)) { 'minimized' } else { 'not-front' }
+        # 로딩 중(게임 시작 전)엔 자동으로 게임 창을 맨 앞으로 (5초에 한 번까지). 게임 중엔 폰 버튼으로만
+        if (-not $script:ShotGate.started -and ((Get-Date) - $script:AutoFocusAt).TotalSeconds -ge 5) {
+            $script:AutoFocusAt = Get-Date
+            $ok = [GameWin]::Focus($h)
+            Write-Host "[$(Get-Date -f HH:mm:ss)] 로딩 중 게임 창을 맨 앞으로: $(if ($ok) { '성공' } else { '실패' })" -ForegroundColor DarkCyan
+        }
+        return $null   # 앞으로 온 직후엔 화면이 아직 안 그려졌을 수 있으니 다음 요청부터 찍음
+    }
     $r = New-Object GameWin+RECT
     [void][GameWin]::GetWindowRect($h, [ref]$r)
     $w = $r.Right - $r.Left; $hh = $r.Bottom - $r.Top
@@ -460,6 +495,14 @@ try {
             if ($path -eq '/api/loading') {
                 $json = Get-LoadingInfo | ConvertTo-Json -Compress
                 Send-Response $ctx 200 'application/json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($json)) @{ 'Cache-Control' = 'no-store' }
+                continue
+            }
+            # 폰 버튼: 게임 창을 맨 앞으로 (게임 실행 중일 때만)
+            if ($path -eq '/api/focus-game' -and $req.HttpMethod -eq 'POST') {
+                $h = [GameWin]::FindWindow('RiotWindowClass', [NullString]::Value)
+                $ok = (Get-GameProcess) -and $h -ne [IntPtr]::Zero -and [GameWin]::Focus($h)
+                Write-Host "[$(Get-Date -f HH:mm:ss)] 폰 요청으로 게임 창을 맨 앞으로: $(if ($ok) { '성공' } else { '실패' })" -ForegroundColor DarkCyan
+                Send-Response $ctx 200 'application/json' ([Text.Encoding]::UTF8.GetBytes("{`"ok`":$(([string][bool]$ok).ToLower())}")) @{ 'Cache-Control' = 'no-store' }
                 continue
             }
             if ($path -eq '/api/screen.jpg') {
