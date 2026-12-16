@@ -60,6 +60,22 @@
   .steps div.now { color:var(--text); border-color:var(--gold); animation:blink 1.4s infinite; }
   .lshot { width:100%; border-radius:8px; border:1px solid var(--line); background:#000; min-height:120px; }
   .gtime { font-size:44px; font-weight:800; font-variant-numeric:tabular-nums; color:var(--gold); }
+  .gauges { width:100%; max-width:420px; display:flex; flex-direction:column; gap:8px; }
+  .grow2 { display:flex; flex-direction:column; gap:4px; }
+  .glabel { font-size:13px; font-weight:800; }
+  .gbars { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; }
+  .gbar { position:relative; height:26px; border-radius:6px; background:#1c2433; overflow:hidden; border:1px solid var(--line); }
+  .gfill { position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg,#2563eb,#3b82f6); transition:width .6s; }
+  .gfill.full { background:var(--green); }
+  .gbar span { position:relative; display:block; text-align:center; line-height:24px; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums; }
+  .chatlist { display:flex; flex-direction:column; gap:6px; padding:10px 12px; min-height:200px; max-height:50vh; overflow-y:auto; }
+  .msg { max-width:85%; padding:7px 10px; border-radius:10px; background:var(--panel); border:1px solid var(--line); font-size:14px; word-break:break-word; }
+  .msg .who { font-size:11px; color:var(--dim); margin-bottom:2px; }
+  .msg.mine { align-self:flex-end; background:#3a2f14; border-color:#6b5420; }
+  .msg.sys { align-self:center; background:none; border:0; color:var(--dim); font-size:12px; padding:2px; }
+  .chatin { display:flex; gap:8px; padding:6px 12px 20px; }
+  .chatin input { flex:1; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  .badge { display:inline-block; min-width:16px; padding:0 4px; margin-left:4px; border-radius:8px; background:var(--red); color:#fff; font-size:11px; line-height:16px; }
   .started { width:100%; max-width:360px; padding:16px; border-radius:12px; background:#173d2a; border:1px solid var(--green); text-align:center; font-weight:800; font-size:18px; }
   .runebar { display:flex; justify-content:space-between; gap:8px; padding:10px 12px 0; font-size:12px; color:var(--dim); }
   .chk { float:right; font-weight:400; font-size:12px; color:var(--dim); }
@@ -148,14 +164,38 @@ function renderLoading(main) {
       ${started
         ? '<div class="gtime" id="gtime"></div><div class="started">PC로 돌아가세요!</div>'
         : L.window
-          ? '<img id="lshot" class="lshot" alt="로딩 화면"><div class="hint">PC 로딩 화면 실시간 (약 1초마다 갱신) · 누르면 크게</div>'
-          : '<div class="hint">게임 창이 뜨면 로딩 화면이 여기에 나와요</div>'}
+          ? '<div id="gauges" class="gauges"></div><img id="lshot" class="lshot" alt="로딩 화면"><div class="hint">PC 로딩 화면 실시간 (약 1초마다 갱신) · 누르면 크게</div>'
+          : '<div class="hint">게임 창이 뜨면 로딩 게이지와 로딩 화면이 여기에 나와요</div>'}
     </div>`;
     const img = $('#lshot');
     if (img) { img.onclick = () => img.requestFullscreen && img.requestFullscreen(); if (!shotLoop.on) shotLoop(); }
   }
   const gt = $('#gtime');
   if (gt && started) gt.textContent = fmtTime(L.gameTime);
+  renderGauges(L);
+}
+
+// 로딩 화면 위 줄 / 아래 줄 각 5명의 % (PC 화면 글자를 읽은 값)
+function renderGauges(L) {
+  const el = $('#gauges');
+  if (!el) return;
+  const pct = L.pct || [];
+  const known = pct.filter(v => v != null);
+  const rows = [0, 1].map(r => {
+    const mine = L.myTeamTop == null ? null : (r === 0) === L.myTeamTop;
+    const label = mine == null ? (r === 0 ? '위 줄' : '아래 줄') : mine ? '우리 팀' : '상대 팀';
+    const cls = mine == null ? '' : mine ? 't-ally' : 't-enemy';
+    const bars = [0, 1, 2, 3, 4].map(c => {
+      const v = pct[r * 5 + c];
+      return `<div class="gbar"><div class="gfill ${v === 100 ? 'full' : ''}" style="width:${v || 0}%"></div><span>${v == null ? '?' : v + '%'}</span></div>`;
+    }).join('');
+    return `<div class="grow2"><div class="glabel ${cls}">${label}</div><div class="gbars">${bars}</div></div>`;
+  });
+  const min = known.length ? Math.min(...known) : null;
+  const summary = !known.length ? '로딩 % 읽는 중…'
+    : known.length === 10 && min === 100 ? '모두 100% — 곧 게임이 시작돼요'
+    : `가장 느린 사람 ${min}%` + (known.length < 10 ? ` (${10 - known.length}명 아직 못 읽음)` : '');
+  el.innerHTML = rows.join('') + `<div class="hint" style="text-align:center">${summary}</div>`;
 }
 // 이전 사진이 다 받아진 뒤에 다음 사진을 요청 (요청이 쌓이지 않게)
 function shotLoop() {
@@ -284,6 +324,65 @@ function setSpell(id) {
   applySpells(s1, s2);
 }
 function swapSpells() { const me = meCell(); applySpells(me.spell2Id, me.spell1Id); }
+
+// ---------- 밴픽 채팅 ----------
+let chatConv = null, chatMsgs = [], chatSeen = 0, chatBusy = false;
+async function pollChat() {
+  if (chatBusy) return;
+  chatBusy = true;
+  try {
+    if (!chatConv) {
+      const convs = await lcu('/lol-chat/v1/conversations');
+      const c = (convs || []).find(x => x.type === 'championSelect');
+      if (!c) return;
+      chatConv = c.id;
+    }
+    const msgs = await lcu(`/lol-chat/v1/conversations/${encodeURIComponent(chatConv)}/messages`);
+    if (Array.isArray(msgs)) chatMsgs = msgs;
+  } catch (e) { if (e.status === 404) chatConv = null; }
+  finally { chatBusy = false; }
+  renderChat();
+}
+function chatName(m) {
+  const me = meCell();
+  if (me && (m.fromSummonerId && m.fromSummonerId === me.summonerId || m.fromPuuid && m.fromPuuid === me.puuid)) return '나';
+  const p = (session?.myTeam || []).find(x => (m.fromSummonerId && x.summonerId === m.fromSummonerId) || (m.fromPuuid && x.puuid === m.fromPuuid));
+  if (p) return p.gameName || (POS[p.assignedPosition || ''] ? POS[p.assignedPosition] + ' 팀원' : '팀원');
+  return '팀원';
+}
+function renderChat() {
+  const userMsgs = chatMsgs.filter(m => m.type !== 'system');
+  const unread = tab === 'chat' ? 0 : Math.max(0, userMsgs.length - chatSeen);
+  if (tab === 'chat') chatSeen = userMsgs.length;
+  const tb = document.querySelector('#tabs button[data-t="chat"]');
+  if (tb) tb.innerHTML = '채팅' + (unread ? `<span class="badge">${unread}</span>` : '');
+  const list = $('#chatlist');
+  if (!list) return;
+  const key = chatMsgs.length + '|' + (chatMsgs[chatMsgs.length - 1]?.id || '') + '|' + !!chatConv;
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.innerHTML = !chatConv ? '<div class="hint">채팅방을 찾는 중…</div>'
+    : chatMsgs.length ? chatMsgs.map(m => {
+        if (m.type === 'system') {
+          const t = m.body === 'joined_room' ? '입장했습니다' : m.body === 'left_room' ? '나갔습니다' : esc(m.body);
+          return `<div class="msg sys">${esc(chatName(m))} ${t}</div>`;
+        }
+        const who = chatName(m);
+        return `<div class="msg ${who === '나' ? 'mine' : ''}"><div class="who">${esc(who)}</div>${esc(m.body)}</div>`;
+      }).join('')
+    : '<div class="hint">아직 메시지가 없어요</div>';
+  if (atBottom || !list.dataset.scrolled) { list.scrollTop = list.scrollHeight; list.dataset.scrolled = '1'; }
+}
+async function sendChat() {
+  const inp = $('#chatinput');
+  const body = inp.value.trim();
+  if (!body || !chatConv) return;
+  inp.value = '';
+  try { await lcu(`/lol-chat/v1/conversations/${encodeURIComponent(chatConv)}/messages`, 'POST', { body, type: 'chat' }); }
+  catch (e) { toast('전송 실패: ' + e.message); inp.value = body; }
+  pollChat();
+}
 
 // ---------- 룬 ----------
 async function refreshRunes() {
@@ -457,6 +556,7 @@ function renderRunes() {
 function setTab(t) {
   tab = t;
   if (t === 'rune') { renderRunes(); refreshRunes(); }
+  if (t === 'chat') { const l = $('#chatlist'); if (l) { l.dataset.key = ''; delete l.dataset.scrolled; } setTimeout(renderChat, 0); }
   if (t === 'spell') { const el = $('#pane-spell'); if (el) el.dataset.key = ''; loadSpells().then(renderSpells).catch(e => toast('스펠 목록 실패: ' + e.message)); }
   render();
   window.scrollTo(0, 0);
@@ -545,14 +645,15 @@ async function poll() {
         if (navigator.vibrate && target.isInProgress) navigator.vibrate(200);
       }
       await loadCsInfo();
+      pollChat();
     } else if (phase === 'GameStart' || phase === 'InProgress') {
       loadInfo = await fetch('/api/loading', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null);
-      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ';
+      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ'; chatConv = null; chatMsgs = []; chatSeen = 0;
     } else if (phase === 'Lobby') {
       startNotified = false;
       lobby = await lcu('/lol-lobby/v2/lobby').catch(() => null);
-      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ';
-    } else { session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ'; }
+      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ'; chatConv = null; chatMsgs = []; chatSeen = 0;
+    } else { session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ'; chatConv = null; chatMsgs = []; chatSeen = 0; }
   } catch (e) {
     $('#conn').className = '';
     phase = e.status === 503 ? 'Offline' : 'Error';
@@ -689,13 +790,17 @@ function render() {
   // 챔피언 그리드는 내용이 바뀔 때만 다시 그림 (검색창 포커스 유지)
   if (!$('#tabs')) {
     main.innerHTML = `<div id="top"></div>
-      <div class="tabs" id="tabs"><button data-t="champ">챔피언</button><button data-t="rune">룬</button><button data-t="spell">스펠</button></div>
+      <div class="tabs" id="tabs"><button data-t="champ">챔피언</button><button data-t="rune">룬</button><button data-t="spell">스펠</button><button data-t="chat">채팅</button></div>
       <section id="pane-champ">
         <div class="tools"><input id="search" placeholder="챔피언 검색 (초성 가능: ㄱㄹ)" autocomplete="off"><button id="favToggle">★</button></div>
         <div class="hint">★ 즐겨찾기: 챔피언을 길게 누르세요</div><div class="grid" id="grid"></div>
       </section>
       <section id="pane-rune" hidden></section>
-      <section id="pane-spell" hidden></section>`;
+      <section id="pane-spell" hidden></section>
+      <section id="pane-chat" hidden><div class="chatlist" id="chatlist"></div>
+        <div class="chatin"><input id="chatinput" placeholder="팀 채팅 보내기" autocomplete="off" enterkeyhint="send"><button class="sm gold" id="chatsend">보내기</button></div></section>`;
+    $("#chatsend").onclick = sendChat;
+    $("#chatinput").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendChat(); } };
     $('#search').value = query;
     $('#search').oninput = e => { query = e.target.value; render(); };
     $('#favToggle').onclick = () => { favOnly = !favOnly; render(); };
@@ -705,6 +810,7 @@ function render() {
   $('#pane-champ').hidden = tab !== 'champ';
   $('#pane-rune').hidden = tab !== 'rune';
   $('#pane-spell').hidden = tab !== 'spell';
+  $('#pane-chat').hidden = tab !== 'chat';
   if (tab === 'spell') renderSpells();
   if ($('#top').dataset.h !== header) { $('#top').innerHTML = header; $('#top').dataset.h = header; }
   $('#favToggle').className = favOnly ? 'on' : '';

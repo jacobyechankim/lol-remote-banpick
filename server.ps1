@@ -58,6 +58,8 @@ $Allowed = @(
     @{ M = 'PATCH';       P = '^/lol-champ-select/v1/session/actions/\d+$' },
     @{ M = 'POST';        P = '^/lol-champ-select/v1/session/actions/\d+/complete$' },
     @{ M = 'GET';         P = '^/lol-summoner/v1/current-summoner$' },
+    @{ M = 'GET';         P = '^/lol-chat/v1/conversations$' },
+    @{ M = 'GET|POST';    P = '^/lol-chat/v1/conversations/[A-Za-z0-9%._@-]+/messages$' },
     @{ M = 'GET';         P = '^/lol-gameflow/v1/session$' },
     @{ M = 'PATCH';       P = '^/lol-champ-select/v1/session/my-selection$' },
     @{ M = 'GET';         P = '^/lol-perks/v1/(pages|currentpage|styles|perks|inventory)$' },
@@ -125,9 +127,14 @@ function Get-GameProcess { Get-Process -Name 'League of Legends' -ErrorAction Si
 
 function Get-LoadingInfo {
     $proc = Get-GameProcess
-    $info = [ordered]@{ phase = (Get-LcuPhase); running = [bool]$proc; gameTime = $null; myLoad = 'unknown'; window = $false }
+    $info = [ordered]@{ phase = (Get-LcuPhase); running = [bool]$proc; gameTime = $null; myLoad = 'unknown'; window = $false; pct = $null; myTeamTop = $null }
     if ($proc) {
         $info.gameTime = Get-LiveGameTime
+        if ($info.gameTime -eq $null -or $info.gameTime -le 0) {
+            $info.pct = Get-LoadingPercents
+            if ($script:LoadPct.teamTop -eq $null) { $script:LoadPct.teamTop = Get-MyTeamTop }
+            $info.myTeamTop = $script:LoadPct.teamTop
+        }
         $info.window = ([GameWin]::FindWindow('RiotWindowClass', $null) -ne [IntPtr]::Zero)
         # 이번 게임의 로그(r3dlog)에서 내 로딩 시작/완료 확인
         $gl = Join-Path $LolDir 'Logs\GameLogs'
@@ -146,13 +153,13 @@ function Get-LoadingInfo {
     return $info
 }
 
-# 로딩 화면 캡처: 로딩 중(게임 시작 전)일 때만, 게임 창 영역만 찍어서 JPEG 으로
-function Get-LoadingShot {
+# 로딩 중(게임 시작 전)이고 게임 창이 떠 있을 때만, 게임 창 영역만 캡처
+function Get-GameBitmap {
     $phase = Get-LcuPhase
     if ($phase -ne 'GameStart' -and $phase -ne 'InProgress') { return $null }
     if (-not (Get-GameProcess)) { return $null }
     $t = Get-LiveGameTime
-    if ($t -ne $null -and $t -gt 0) { return $null }   # 게임이 시작됐으면 더 이상 화면을 보내지 않음
+    if ($t -ne $null -and $t -gt 0) { return $null }   # 게임이 시작됐으면 더 이상 화면을 찍지 않음
     $h = [GameWin]::FindWindow('RiotWindowClass', $null)
     if ($h -eq [IntPtr]::Zero -or [GameWin]::IsIconic($h)) { return $null }
     $r = New-Object GameWin+RECT
@@ -162,6 +169,85 @@ function Get-LoadingShot {
     $bmp = New-Object Drawing.Bitmap $w, $hh
     $g = [Drawing.Graphics]::FromImage($bmp)
     try { $g.CopyFromScreen($r.Left, $r.Top, 0, 0, (New-Object Drawing.Size $w, $hh)) } finally { $g.Dispose() }
+    return $bmp
+}
+
+# ---- 로딩 % 읽기 (Windows 기본 OCR) ----
+# 로딩 화면에 그려진 "NN%" 글자를 읽어서 위/아래 줄 x 5칸 위치로 10명의 값을 만듦
+$script:Ocr = $null
+function Initialize-Ocr {
+    if ($script:Ocr -ne $null) { return $script:Ocr.ok }
+    $script:Ocr = @{ ok = $false }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+        $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+        $script:Ocr.asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+        $script:Ocr.engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+        $script:Ocr.ok = ($script:Ocr.engine -ne $null)
+    } catch { Write-Host "OCR 사용 불가: $_" -ForegroundColor DarkYellow }
+    return $script:Ocr.ok
+}
+function Wait-WinRt($op, [Type]$t) { $task = $script:Ocr.asTask.MakeGenericMethod($t).Invoke($null, @($op)); [void]$task.Wait(-1); return $task.Result }
+
+$script:LoadPct = @{ key = $null; vals = @($null) * 10; at = [datetime]::MinValue }
+function Get-LoadingPercents {
+    $proc = Get-GameProcess
+    if (-not $proc) { return $null }
+    $key = "$($proc.Id)"
+    if ($script:LoadPct.key -ne $key) { $script:LoadPct = @{ key = $key; vals = @($null) * 10; at = [datetime]::MinValue } }
+    # OCR 은 0.3초쯤 걸리므로 1초에 한 번만
+    if (((Get-Date) - $script:LoadPct.at).TotalMilliseconds -lt 1000) { return $script:LoadPct.vals }
+    $script:LoadPct.at = Get-Date
+    if (-not (Initialize-Ocr)) { return $script:LoadPct.vals }
+    $bmp = Get-GameBitmap
+    if (-not $bmp) { return $script:LoadPct.vals }
+    try {
+        $W = $bmp.Width; $H = $bmp.Height
+        $ms = New-Object IO.MemoryStream
+        $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Bmp); $ms.Position = 0
+        $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
+        $dec = Wait-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $sb = Wait-WinRt ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $res = Wait-WinRt ($script:Ocr.engine.RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+        foreach ($line in $res.Lines) {
+            $ws = @($line.Words)
+            for ($k = 0; $k -lt $ws.Count; $k++) {
+                $t = $ws[$k].Text; $v = $null
+                # 한국어 OCR 은 % 를 0/0 으로 읽는 경우가 많음 (예: 23% -> 230/0)
+                if ($t -match '^(\d{1,3})(%|0/0|o/o|°/o|0/o|o/0)$') { $v = [int]$matches[1] }
+                elseif ($t -match '^\d{1,3}$' -and $k + 1 -lt $ws.Count -and $ws[$k + 1].Text -match '^(%|0/0|o/o)$') { $v = [int]$t }
+                if ($v -eq $null -or $v -gt 100) { continue }
+                $r = $ws[$k].BoundingRect
+                $cx = $r.X + $r.Width / 2; $cy = $r.Y + $r.Height / 2
+                $col = [Math]::Min(4, [Math]::Floor($cx / ($W / 5)))
+                $row = if ($cy -lt $H / 2) { 0 } else { 1 }
+                $i = $row * 5 + $col
+                # 로딩은 줄어들지 않으므로 더 큰 값만 반영 (한 번 못 읽어도 이전 값 유지)
+                if ($script:LoadPct.vals[$i] -eq $null -or $v -gt $script:LoadPct.vals[$i]) { $script:LoadPct.vals[$i] = $v }
+            }
+        }
+    } catch { Write-Host "OCR 오류: $_" -ForegroundColor DarkYellow }
+    finally { $bmp.Dispose() }
+    return $script:LoadPct.vals
+}
+
+# 위 줄(블루 팀)에 내가 있는지: 게임 세션의 teamOne 에 내 puuid 가 있는지로 판단
+function Get-MyTeamTop {
+    try {
+        $me = [Text.Encoding]::UTF8.GetString((Invoke-Lcu 'GET' '/lol-summoner/v1/current-summoner' $null).Bytes) | ConvertFrom-Json
+        $gs = [Text.Encoding]::UTF8.GetString((Invoke-Lcu 'GET' '/lol-gameflow/v1/session' $null).Bytes) | ConvertFrom-Json
+        if (@($gs.gameData.teamOne | Where-Object { $_.puuid -eq $me.puuid }).Count) { return $true }
+        if (@($gs.gameData.teamTwo | Where-Object { $_.puuid -eq $me.puuid }).Count) { return $false }
+    } catch {}
+    return $null
+}
+
+# 로딩 화면 사진 (폰 표시용, 가로 최대 1280 JPEG)
+function Get-LoadingShot {
+    $bmp = Get-GameBitmap
+    if (-not $bmp) { return $null }
+    $w = $bmp.Width; $hh = $bmp.Height
     $tw = [Math]::Min(1280, $w); $th = [int]($hh * $tw / $w)
     $small = New-Object Drawing.Bitmap $tw, $th
     $g2 = [Drawing.Graphics]::FromImage($small)
