@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0b0f17">
+<title>원격 밴픽</title>
+<style>
+  :root { --bg:#0b0f17; --panel:#131a26; --line:#253044; --text:#e8e6e1; --dim:#8b95a7; --gold:#c89b3c; --blue:#3b82f6; --red:#e5484d; --green:#30a46c; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  body { padding-bottom:96px; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 12px; display:flex; align-items:center; gap:10px; }
+  #phase { font-weight:700; font-size:15px; flex:1; }
+  #timer { font-variant-numeric:tabular-nums; font-size:22px; font-weight:800; min-width:44px; text-align:right; }
+  #conn { width:9px; height:9px; border-radius:50%; background:var(--red); }
+  #conn.ok { background:var(--green); }
+  .banner { margin:10px 12px; padding:10px 12px; border-radius:10px; background:var(--panel); border:1px solid var(--line); font-size:15px; text-align:center; }
+  .banner.turn-ban { border-color:var(--red); color:#ffb4b6; }
+  .banner.turn-pick { border-color:var(--gold); color:#f3d690; }
+  .center { display:flex; flex-direction:column; align-items:center; gap:14px; padding:40px 16px; text-align:center; color:var(--dim); }
+  .big { font-size:20px; padding:18px 28px; border-radius:14px; border:0; font-weight:800; width:100%; max-width:340px; }
+  .accept { background:var(--green); color:#fff; } .decline { background:#2a3140; color:var(--text); }
+  .gold { background:var(--gold); color:#111; }
+  .teams { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:0 12px; }
+  .team { display:flex; flex-direction:column; gap:4px; }
+  .slot { display:flex; align-items:center; gap:6px; padding:4px; border-radius:8px; background:var(--panel); border:1px solid transparent; min-height:40px; font-size:12px; }
+  .team.enemy .slot { flex-direction:row-reverse; text-align:right; }
+  .slot.me { border-color:var(--gold); }
+  .slot.active { box-shadow:0 0 0 2px var(--blue) inset; }
+  .slot .ci { width:34px; height:34px; border-radius:6px; background:#1c2433; flex:none; }
+  .slot .ci.dim { opacity:.4; } .slot .ci.hov { opacity:.7; }
+  .slot .info { min-width:0; flex:1; }
+  .slot .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; }
+  .slot .pos { color:var(--dim); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .slot .st2 { font-size:10px; font-weight:700; }
+  .slot .spl { display:flex; flex-direction:column; gap:2px; flex:none; }
+  .slot .spl img { width:15px; height:15px; border-radius:3px; }
+  .slot.act-ally { animation:pulseB 1.2s infinite; } .slot.act-enemy { animation:pulseR 1.2s infinite; }
+  @keyframes pulseB { 0%,100% { box-shadow:0 0 0 2px var(--blue) inset; } 50% { box-shadow:0 0 0 2px transparent inset; } }
+  @keyframes pulseR { 0%,100% { box-shadow:0 0 0 2px var(--red) inset; } 50% { box-shadow:0 0 0 2px transparent inset; } }
+  .t-ally { color:#7fb0ff; } .t-enemy { color:#ff8d90; }
+  .bans { display:flex; justify-content:space-between; padding:8px 12px 0; gap:8px; }
+  .bans > div { display:flex; gap:3px; flex-wrap:wrap; }
+  .bslot { width:26px; height:26px; border-radius:5px; background:#1c2433; border:1px solid var(--line); overflow:hidden; display:grid; place-items:center; font-size:12px; color:var(--dim); }
+  .bslot img { width:100%; height:100%; filter:grayscale(1) brightness(.7); }
+  .bslot.live { border-color:var(--red); animation:pulseR 1.2s infinite; } .bslot.live img { filter:none; opacity:.75; }
+  .status { display:flex; justify-content:center; gap:10px; flex-wrap:wrap; padding:2px 12px 0; font-size:13px; font-weight:700; }
+  .tl { display:flex; gap:2px; padding:8px 12px 0; }
+  .tl i { flex:1; height:5px; border-radius:2px; background:#253044; }
+  .tl i.ally.done { background:#3b82f6; } .tl i.enemy.done { background:#e5484d; }
+  .tl i.ally.now { background:#7fb0ff; animation:blink 1s infinite; } .tl i.enemy.now { background:#ff8d90; animation:blink 1s infinite; }
+  .tl i.ban { height:3px; margin-top:1px; }
+  @keyframes blink { 50% { opacity:.3; } }
+  .load { display:flex; flex-direction:column; align-items:center; gap:12px; padding:20px 12px; }
+  .loadtitle { font-size:22px; font-weight:800; }
+  .steps { display:flex; flex-direction:column; gap:6px; width:100%; max-width:360px; }
+  .steps div { padding:10px 12px; border-radius:10px; background:var(--panel); border:1px solid var(--line); color:var(--dim); font-size:15px; }
+  .steps div.ok { color:var(--green); border-color:#1f5c3e; }
+  .steps div.now { color:var(--text); border-color:var(--gold); animation:blink 1.4s infinite; }
+  .lshot { width:100%; border-radius:8px; border:1px solid var(--line); background:#000; min-height:120px; }
+  .gtime { font-size:44px; font-weight:800; font-variant-numeric:tabular-nums; color:var(--gold); }
+  .started { width:100%; max-width:360px; padding:16px; border-radius:12px; background:#173d2a; border:1px solid var(--green); text-align:center; font-weight:800; font-size:18px; }
+  .runebar { display:flex; justify-content:space-between; gap:8px; padding:10px 12px 0; font-size:12px; color:var(--dim); }
+  .chk { float:right; font-weight:400; font-size:12px; color:var(--dim); }
+  .tools { display:flex; gap:8px; padding:12px 12px 6px; position:sticky; top:98px; background:var(--bg); z-index:4; }
+  .tabs { display:flex; gap:6px; padding:10px 12px 0; position:sticky; top:45px; background:var(--bg); z-index:4; }
+  .tabs button { flex:1; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--dim); font-size:15px; font-weight:700; }
+  .tabs button.on { color:#111; background:var(--gold); border-color:var(--gold); }
+  .sec { padding:14px 12px 6px; font-weight:800; font-size:14px; }
+  .card { display:flex; align-items:center; gap:10px; margin:6px 12px; padding:8px 10px; background:var(--panel); border:1px solid var(--line); border-radius:10px; font-size:14px; }
+  .card.cur { border-color:var(--gold); }
+  .card .ks { width:38px; height:38px; } .card .ss { width:22px; height:22px; opacity:.85; }
+  .grow { flex:1; min-width:0; } .grow b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sm { padding:8px 12px; border-radius:8px; border:0; background:#2a3140; color:var(--text); font-weight:700; font-size:13px; white-space:nowrap; }
+  .sm.gold { background:var(--gold); color:#111; } .wide { width:100%; padding:12px; font-size:15px; }
+  .rrow { display:flex; justify-content:center; gap:12px; padding:6px 12px; flex-wrap:wrap; }
+  .pk { width:42px; height:42px; border-radius:50%; filter:grayscale(1) brightness(.5); border:2px solid transparent; }
+  .pk.on { filter:none; border-color:var(--gold); }
+  .rrow.ksr .pk { width:52px; height:52px; } .rrow.shr .pk { width:30px; height:30px; }
+  .st { width:38px; height:38px; padding:5px; border-radius:50%; filter:grayscale(1) brightness(.6); border:2px solid var(--line); }
+  .st.on { filter:none; border-color:var(--gold); }
+  .subh { color:var(--dim); font-size:12px; text-align:center; padding-top:12px; }
+  .sprow { display:flex; gap:8px; padding:0 12px 8px; }
+  .spslot { flex:1; display:flex; align-items:center; gap:8px; padding:8px; border-radius:10px; background:var(--panel); border:2px solid var(--line); font-size:14px; }
+  .spslot.on { border-color:var(--gold); } .spslot img { width:40px; height:40px; border-radius:8px; }
+  .lanes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; width:100%; max-width:340px; }
+  .lanes button { padding:12px 4px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); font-size:15px; font-weight:700; }
+  .lanes button.on { background:var(--gold); color:#111; border-color:var(--gold); }
+  .lanes button:disabled { opacity:.35; }
+  .lbl { color:var(--text); font-weight:800; font-size:15px; margin-top:4px; }
+  .tag { font-size:11px; color:var(--gold); white-space:nowrap; }
+  #search { flex:1; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  #favToggle { padding:0 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel); color:var(--dim); font-size:18px; }
+  #favToggle.on { color:var(--gold); border-color:var(--gold); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(64px,1fr)); gap:8px; padding:6px 12px; }
+  .ch { display:flex; flex-direction:column; align-items:center; gap:3px; font-size:11px; color:var(--dim); position:relative; }
+  .ch img { width:100%; aspect-ratio:1; border-radius:10px; border:2px solid transparent; background:#1c2433; }
+  .ch.sel img { border-color:var(--gold); }
+  .ch.sel span { color:var(--gold); font-weight:700; }
+  .ch .star { position:absolute; top:2px; right:4px; font-size:13px; color:var(--gold); text-shadow:0 0 3px #000; }
+  .ch span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  footer { position:fixed; left:0; right:0; bottom:0; padding:12px; background:linear-gradient(transparent,var(--bg) 30%); z-index:6; }
+  #lock { width:100%; padding:16px; font-size:19px; font-weight:800; border-radius:14px; border:0; background:var(--gold); color:#111; }
+  #lock.ban { background:var(--red); color:#fff; }
+  #lock:disabled { background:#2a3140; color:var(--dim); }
+  #toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#000c; padding:8px 14px; border-radius:8px; font-size:14px; display:none; z-index:9; }
+  .hint { color:var(--dim); font-size:12px; padding:2px 12px; }
+</style>
+</head>
+<body>
+<header><div id="conn"></div><div id="phase">연결 중…</div><div id="timer"></div></header>
+<main id="main"></main>
+<footer id="footer" hidden><button id="lock" disabled>챔피언을 선택하세요</button></footer>
+<div id="toast"></div>
+
+<script>
+const POS = { top:'탑', jungle:'정글', middle:'미드', bottom:'원딜', utility:'서폿', '':'' };
+const PHASE = { None:'대기 중', Lobby:'로비', Matchmaking:'매칭 중', ReadyCheck:'매칭 수락 대기', ChampSelect:'챔피언 선택', GameStart:'게임 시작 중', InProgress:'게임 중', WaitingForStats:'게임 종료', PreEndOfGame:'게임 종료', EndOfGame:'게임 종료', Reconnect:'재접속 필요' };
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+
+let champs = {};          // id -> {id,name,alias,cho}
+let session = null, phase = null;
+let selected = null;      // 내가 고른 챔피언 id
+let lastActionId = null;
+let timerEnd = 0, timerInfinite = false, clockOffset = 0;
+let lobby = null;
+let loadInfo = null, startNotified = false;
+
+// ---------- 게임 로딩 ----------
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function renderLoading(main) {
+  const L = loadInfo || {};
+  const started = L.gameTime != null && L.gameTime > 0;
+  if (started && !startNotified) { startNotified = true; if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]); }
+  const key = 'Load|' + [L.running, L.myLoad, started, L.window].join(',');
+  if (render.shown !== key) {
+    render.shown = key;
+    const step = (ok, now, txt) => `<div class="${ok ? 'ok' : now ? 'now' : ''}">${ok ? '✓' : '…'} ${txt}</div>`;
+    const myDone = L.myLoad === 'done';
+    main.innerHTML = `<div class="load">
+      <div class="loadtitle">${started ? '게임이 시작됐어요!' : '게임 로딩 중'}</div>
+      <div class="steps">
+        ${step(L.running, !L.running, L.running ? '게임 실행됨' : '게임 실행 기다리는 중')}
+        ${step(myDone || started, L.running && !myDone && !started, myDone || started ? '내 로딩 완료' : '내 로딩 중')}
+        ${step(started, myDone && !started, started ? '모두 로딩 완료 · 게임 시작' : '다른 플레이어 로딩 기다리는 중')}
+      </div>
+      ${started
+        ? '<div class="gtime" id="gtime"></div><div class="started">PC로 돌아가세요!</div>'
+        : L.window
+          ? '<img id="lshot" class="lshot" alt="로딩 화면"><div class="hint">PC 로딩 화면 실시간 (약 1초마다 갱신) · 누르면 크게</div>'
+          : '<div class="hint">게임 창이 뜨면 로딩 화면이 여기에 나와요</div>'}
+    </div>`;
+    const img = $('#lshot');
+    if (img) { img.onclick = () => img.requestFullscreen && img.requestFullscreen(); if (!shotLoop.on) shotLoop(); }
+  }
+  const gt = $('#gtime');
+  if (gt && started) gt.textContent = fmtTime(L.gameTime);
+}
+// 이전 사진이 다 받아진 뒤에 다음 사진을 요청 (요청이 쌓이지 않게)
+function shotLoop() {
+  if (!$('#lshot')) { shotLoop.on = false; return; }
+  shotLoop.on = true;
+  const next = new Image();
+  next.onload = () => { const cur = $('#lshot'); if (cur) cur.src = next.src; setTimeout(shotLoop, 900); };
+  next.onerror = () => setTimeout(shotLoop, 2000);
+  next.src = '/api/loading.jpg?t=' + Date.now();
+}
+const LANES = [['TOP','탑'], ['JUNGLE','정글'], ['MIDDLE','미드'], ['BOTTOM','원딜'], ['UTILITY','서폿'], ['FILL','상관없음']];
+
+async function setLane(which, val) {
+  const m = lobby.localMember;
+  let first = m.firstPositionPreference || 'UNSELECTED', second = m.secondPositionPreference || 'UNSELECTED';
+  if (which === 1) { if (val === second) second = first; first = val; }
+  else { if (val === first) first = second; second = val; }
+  if (first === 'FILL') second = 'UNSELECTED';
+  try {
+    await lcu('/lol-lobby/v2/lobby/members/localMember/position-preferences', 'PUT', { firstPreference: first, secondPreference: second });
+    toast('라인 변경 완료');
+  } catch (e) { toast('라인 변경 실패: ' + e.message); }
+  await poll();
+}
+
+function renderLobby(main) {
+  const m = lobby && lobby.localMember;
+  const showPos = lobby && lobby.gameConfig && lobby.gameConfig.showPositionSelector;
+  const key = 'Lobby|' + (m ? [m.firstPositionPreference, m.secondPositionPreference, m.isLeader, showPos].join(',') : '-');
+  if (render.shown === key) return;
+  render.shown = key;
+  const row = (which, cur, disabled) => `<div class="lanes">${LANES.map(([v, n]) =>
+    (which === 2 && v === 'FILL') ? '' : `<button class="${cur === v ? 'on' : ''}" ${disabled ? 'disabled' : ''} onclick="setLane(${which},'${v}')">${n}</button>`).join('')}</div>`;
+  let h = '<div class="center" style="padding-top:20px">';
+  if (m && showPos) {
+    h += `<div class="lbl">주 라인</div>${row(1, m.firstPositionPreference)}
+          <div class="lbl">부 라인</div>${row(2, m.secondPositionPreference, m.firstPositionPreference === 'FILL')}`;
+  } else h += '<div>로비에 있습니다.</div>';
+  if (!m || m.isLeader) h += '<button class="big gold" id="q" style="margin-top:10px">매칭 시작</button>';
+  else h += '<div style="margin-top:10px">파티장이 매칭을 시작하면 수락 버튼이 뜹니다.</div>';
+  main.innerHTML = h + '</div>';
+  const q = $('#q');
+  if (q) q.onclick = () => lcu('/lol-lobby/v2/lobby/matchmaking/search', 'POST').then(() => toast('매칭 시작')).catch(e => toast('실패: ' + e.message));
+}
+let favs = new Set(JSON.parse(localStorage.getItem('favs') || '[]'));
+let favOnly = false, query = '';
+let gridKey = '';
+let tab = 'champ';
+let spells = null, csInfo = null, spellSlot = 1;
+let styles = null, perkMap = {}, pages = [], curPage = null, recs = null, edit = null;
+
+const $ = s => document.querySelector(s);
+const asset = p => p ? '/lcu' + p : '';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const icon = id => `/lcu/lol-game-data/assets/v1/champion-icons/${id}.png`;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 1800); }
+
+async function lcu(path, method = 'GET', body) {
+  const r = await fetch('/lcu' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+  if (r.status === 401) { location.href = '/'; throw new Error('unauthorized'); }
+  const sn = +r.headers.get('X-Now');
+  if (sn) clockOffset = sn - Date.now();   // PC 시계 - 폰 시계
+  const txt = await r.text();
+  let data = null; try { data = txt ? JSON.parse(txt) : null; } catch {}
+  if (!r.ok) { const e = new Error((data && (data.message || data.error)) || r.status); e.status = r.status; throw e; }
+  return data;
+}
+
+function chosung(s) { return [...s].map(c => { const k = c.charCodeAt(0) - 0xAC00; return k >= 0 && k < 11172 ? CHO[Math.floor(k / 588)] : c; }).join(''); }
+function matches(c, q) {
+  if (!q) return true;
+  q = q.replace(/\s/g, '').toLowerCase();
+  const n = c.name.replace(/\s/g, '').toLowerCase();
+  return n.includes(q) || c.alias.toLowerCase().includes(q) || c.cho.includes(q);
+}
+
+async function loadChamps() {
+  if (Object.keys(champs).length) return;
+  const list = await lcu('/lol-game-data/assets/v1/champion-summary.json');
+  for (const c of list) if (c.id > 0 && c.id < 10000) champs[c.id] = { id: c.id, name: c.name, alias: c.alias, cho: chosung(c.name.replace(/\s/g, '')) };
+}
+
+async function loadCsInfo() {
+  if (csInfo) return;
+  try { const g = await lcu('/lol-gameflow/v1/session'); csInfo = { mode: g.gameData?.queue?.gameMode || g.map?.gameMode || 'CLASSIC', map: g.map?.id || g.gameData?.queue?.mapId || 11 }; }
+  catch { csInfo = { mode: 'CLASSIC', map: 11 }; }
+}
+async function loadSpells() {
+  if (spells) return;
+  spells = (await lcu('/lol-game-data/assets/v1/summoner-spells.json')).filter(s => s.id > 0 && s.name);
+}
+async function loadPerks() {
+  if (styles) return;
+  const [st, pk] = await Promise.all([lcu('/lol-perks/v1/styles'), lcu('/lol-perks/v1/perks')]);
+  styles = st.sort((a, b) => a.id - b.id);
+  for (const p of pk) perkMap[p.id] = p;
+}
+const styleById = id => styles.find(s => s.id === id);
+function meCell() { return session && (session.myTeam || []).find(p => p.cellId === session.localPlayerCellId); }
+function myChampId() { const m = meCell(); return m ? (m.championId || m.championPickIntent || 0) : 0; }
+
+// ---------- 스펠 ----------
+function renderSpells() {
+  const el = $('#pane-spell'), me = meCell();
+  if (!el || !me || !spells) return;
+  const avail = spells.filter(s => !csInfo || (s.gameModes || []).includes(csInfo.mode));
+  const key = [me.spell1Id, me.spell2Id, spellSlot, avail.length].join(',');
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  const sp = id => spells.find(s => s.id === id);
+  const slot = (n, id) => { const s = sp(id); return `<div class="spslot ${spellSlot === n ? 'on' : ''}" onclick="spellSlot=${n};renderSpells()">
+    <img src="${asset(s?.iconPath)}"><div><b>${n === 1 ? 'D' : 'F'}</b> ${s ? esc(s.name) : '-'}</div></div>`; };
+  el.innerHTML = `<div class="sec">현재 스펠 <span style="color:var(--dim);font-weight:400;font-size:12px">— 바꿀 칸을 누르고 아래에서 고르세요</span></div>
+    <div class="sprow">${slot(1, me.spell1Id)}${slot(2, me.spell2Id)}<button class="sm" onclick="swapSpells()">⇄</button></div>
+    <div class="grid">${avail.map(s => `<div class="ch ${s.id === me.spell1Id || s.id === me.spell2Id ? 'sel' : ''}" onclick="setSpell(${s.id})">
+      <img src="${asset(s.iconPath)}"><span>${esc(s.name)}</span></div>`).join('')}</div>`;
+}
+async function applySpells(s1, s2) {
+  try { await lcu('/lol-champ-select/v1/session/my-selection', 'PATCH', { spell1Id: s1, spell2Id: s2 }); toast('스펠 변경 완료'); }
+  catch (e) { toast('스펠 변경 실패: ' + e.message); }
+  await poll();
+}
+function setSpell(id) {
+  const me = meCell(); let s1 = me.spell1Id, s2 = me.spell2Id;
+  if (spellSlot === 1) { if (id === s2) s2 = s1; s1 = id; } else { if (id === s1) s1 = s2; s2 = id; }
+  applySpells(s1, s2);
+}
+function swapSpells() { const me = meCell(); applySpells(me.spell2Id, me.spell1Id); }
+
+// ---------- 룬 ----------
+async function refreshRunes() {
+  try {
+    await loadPerks();
+    [pages, curPage] = await Promise.all([lcu('/lol-perks/v1/pages'), lcu('/lol-perks/v1/currentpage').catch(() => null)]);
+    if (!applying && !applyTimer) edit = editFrom(curPage);
+  } catch (e) { toast('룬 정보를 불러오지 못했습니다: ' + e.message); }
+  renderRunes();
+}
+// 페이지가 비었거나 이상하면 기본값으로 채워서 항상 "완성된" 룬 상태를 유지 (탭 즉시 적용 가능)
+function mainRowsOf(styleId) { return styleById(styleId).slots.filter(s => s.type !== 'kStatMod'); }
+function shardRowsOf(styleId) { return styleById(styleId).slots.filter(s => s.type === 'kStatMod'); }
+function subRowsOf(styleId) { return styleById(styleId).slots.filter(s => s.type === 'kMixedRegularSplashable'); }
+function subRows() { return subRowsOf(edit.sub); }
+function defaultPerks(styleId) { return mainRowsOf(styleId).map(sl => sl.perks[0]); }
+function defaultSubs(styleId) { return subRowsOf(styleId).slice(0, 2).map(sl => sl.perks[0]); }
+function editFrom(p) {
+  const ids = p && p.selectedPerkIds;
+  if (!ids || ids.length < 9 || !styleById(p.primaryStyleId) || !styleById(p.subStyleId)) {
+    const pr = styles[0].id, sb = styles[1].id;
+    return { primary: pr, sub: sb, perks: defaultPerks(pr), subPerks: defaultSubs(sb), shards: shardRowsOf(pr).map(sl => sl.perks[0]) };
+  }
+  return { primary: p.primaryStyleId, sub: p.subStyleId, perks: ids.slice(0, 4), subPerks: ids.slice(4, 6), shards: ids.slice(6, 9) };
+}
+const pageSig = p => p ? [p.id, p.primaryStyleId, p.subStyleId, (p.selectedPerkIds || []).join('.')].join('|') : '';
+
+let recsLoading = false;
+async function loadRecs() {
+  const id = myChampId(), me = meCell();
+  if (!id || recsLoading) return;
+  recsLoading = true;
+  const map = csInfo?.map || 11;
+  let list = [];
+  for (const pos of [me.assignedPosition, 'none', 'middle'].filter(Boolean)) {
+    try { list = await lcu(`/lol-perks/v1/recommended-pages/champion/${id}/position/${pos}/map/${map}`); } catch { list = []; }
+    if (list && list.length) break;
+  }
+  recs = { champ: id, list: list || [] };
+  recsLoading = false;
+  renderRunes();
+}
+
+// ---- 적용 (요청은 순서대로 하나씩) ----
+let applyChain = Promise.resolve(), applying = 0, applyTimer = null;
+function setRuneStatus(t, bad) { const el = $('#runeStatus'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--red)' : 'var(--dim)'; } setRuneStatus.last = [t, bad]; }
+function applyPage(page, renameTo) {
+  applying++;
+  setRuneStatus('적용 중…');
+  applyChain = applyChain.then(async () => {
+    try {
+      const cur = await lcu('/lol-perks/v1/currentpage').catch(() => null);
+      if (cur && cur.isEditable) {
+        // 현재 페이지를 그대로 수정 (페이지 삭제/생성 없이)
+        const res = await lcu(`/lol-perks/v1/pages/${cur.id}`, 'PUT', { ...cur, ...page, name: renameTo || cur.name, current: true });
+        curPage = res && res.id ? res : { ...cur, ...page };
+      } else {
+        // 수정 불가 페이지(기본 페이지 등)면 새로 만들고, 칸이 꽉 찼으면 지울 수 있는 페이지 하나를 비움
+        const inv = await lcu('/lol-perks/v1/inventory');
+        if (!inv.canAddCustomPage) {
+          const d = (await lcu('/lol-perks/v1/pages')).find(p => p.isDeletable);
+          if (d) await lcu(`/lol-perks/v1/pages/${d.id}`, 'DELETE');
+        }
+        await lcu('/lol-perks/v1/pages', 'POST', { ...page, name: renameTo || '원격 룬', current: true });
+        curPage = await lcu('/lol-perks/v1/currentpage');
+      }
+      pages = await lcu('/lol-perks/v1/pages');
+      setRuneStatus('✓ 적용됨');
+    } catch (e) { setRuneStatus('적용 실패: ' + e.message, true); toast('룬 적용 실패: ' + e.message); }
+    applying--;
+    if (!applying && !applyTimer) { edit = editFrom(curPage); renderRunes(); }
+  });
+  return applyChain;
+}
+function editToPage() {
+  const rows = subRows();
+  const subs = [...edit.subPerks].sort((a, b) => rows.findIndex(s => s.perks.includes(a)) - rows.findIndex(s => s.perks.includes(b)));
+  return { primaryStyleId: edit.primary, subStyleId: edit.sub, selectedPerkIds: [...edit.perks, ...subs, ...edit.shards] };
+}
+// 룬을 누를 때마다 화면은 바로 바뀌고, 연속으로 누르면 마지막 상태만 0.3초 뒤 적용
+function queueApply() {
+  renderRunes();
+  setRuneStatus('적용 대기…');
+  clearTimeout(applyTimer);
+  applyTimer = setTimeout(() => { applyTimer = null; applyPage(editToPage()); }, 300);
+}
+function applyRec(i) {
+  const r = recs.list[i], me = meCell();
+  const name = `${champs[recs.champ]?.name || ''} ${POS[(r.position || '').toLowerCase()] || ''}`.trim() || '추천 룬';
+  const ids = r.perks.map(p => p.id);
+  edit = { primary: r.primaryPerkStyleId, sub: r.secondaryPerkStyleId, perks: ids.slice(0, 4), subPerks: ids.slice(4, 6), shards: ids.slice(6, 9) };
+  renderRunes();
+  applyPage({ primaryStyleId: r.primaryPerkStyleId, subStyleId: r.secondaryPerkStyleId, selectedPerkIds: ids }, name);
+  if (localStorage.getItem('recSpells') === '1' && r.summonerSpellIds && r.summonerSpellIds.length === 2) {
+    let [a, b] = r.summonerSpellIds;
+    if ((a === 4 && me.spell2Id === 4) || (b === 4 && me.spell1Id === 4)) [a, b] = [b, a];   // 점멸 위치(D/F)는 기존대로 유지
+    applySpells(a, b);
+  }
+}
+function toggleRecSpells(on) { localStorage.setItem('recSpells', on ? '1' : '0'); }
+async function selectPage(id) {
+  setRuneStatus('페이지 바꾸는 중…');
+  applyChain = applyChain.then(async () => {
+    try { await lcu('/lol-perks/v1/currentpage', 'PUT', id); curPage = await lcu('/lol-perks/v1/currentpage'); setRuneStatus('✓ 페이지 변경됨'); }
+    catch (e) { setRuneStatus('실패: ' + e.message, true); }
+    edit = editFrom(curPage); renderRunes();
+  });
+}
+function setPrimary(id) {
+  if (edit.primary === id) return;
+  edit.primary = id; edit.perks = defaultPerks(id);
+  if (edit.sub === id) { edit.sub = styles.find(s => s.id !== id).id; edit.subPerks = defaultSubs(edit.sub); }
+  queueApply();
+}
+function setSub(id) { if (edit.sub === id) return; edit.sub = id; edit.subPerks = defaultSubs(id); queueApply(); }
+function pickPerk(r, id) { if (edit.perks[r] === id) return; edit.perks[r] = id; queueApply(); }
+function pickShard(r, id) { if (edit.shards[r] === id) return; edit.shards[r] = id; queueApply(); }
+function pickSub(id) {
+  if (edit.subPerks.includes(id)) return;
+  const rows = subRows(), row = rows.findIndex(s => s.perks.includes(id));
+  edit.subPerks = edit.subPerks.filter(p => rows.findIndex(s => s.perks.includes(p)) !== row);
+  edit.subPerks.push(id);
+  if (edit.subPerks.length > 2) edit.subPerks.shift();
+  queueApply();
+}
+// PC에서 룬을 바꾼 경우 폰에도 반영
+async function syncRunes() {
+  if (tab !== 'rune' || !styles || applying || applyTimer) return;
+  const cp = await lcu('/lol-perks/v1/currentpage').catch(() => null);
+  if (!cp || pageSig(cp) === pageSig(curPage) || applying || applyTimer) return;
+  curPage = cp; edit = editFrom(cp);
+  pages = await lcu('/lol-perks/v1/pages').catch(() => pages);
+  renderRunes();
+}
+function renderRunes() {
+  const el = $('#pane-rune');
+  if (!el) return;
+  if (!styles || !edit) { el.innerHTML = '<div class="center">불러오는 중…</div>'; return; }
+  const champId = myChampId();
+  const S = styleById(edit.sub);
+  const pk = (id, on, fn) => `<img class="pk ${on ? 'on' : ''}" src="${asset(perkMap[id]?.iconPath)}" alt="${esc(perkMap[id]?.name)}" onclick="${fn}">`;
+  const curIds = (curPage?.selectedPerkIds || []).join(',');
+  let h = `<div class="runebar"><span id="runeStatus">누르면 바로 적용돼요</span><span>${esc(curPage?.name || '')}</span></div>`;
+
+  h += `<div class="sec">추천 룬 <label class="chk"><input type="checkbox" ${localStorage.getItem('recSpells') === '1' ? 'checked' : ''} onchange="toggleRecSpells(this.checked)"> 추천 스펠도 같이</label></div>`;
+  if (!champId) h += '<div class="hint">챔피언을 고르면(미리 선택 포함) 추천 룬이 자동으로 나와요</div>';
+  else if (!recs || recs.champ !== champId) h += '<div class="hint">추천 룬 불러오는 중…</div>';
+  else if (!recs.list.length) h += '<div class="hint">추천 룬이 없습니다</div>';
+  else h += recs.list.map((r, i) => `<div class="card ${r.perks.map(p => p.id).join(',') === curIds ? 'cur' : ''}" onclick="applyRec(${i})">
+      <img class="ks" src="${asset(r.keystone?.iconPath)}"><img class="ss" src="${asset(styleById(r.secondaryPerkStyleId)?.iconPath)}">
+      <div class="grow"><b>${esc(r.keystone?.name)}</b><div class="pos">${POS[(r.position || '').toLowerCase()] || ''} ${esc(r.keystone?.recommendationDescriptor || '')}</div></div>
+      ${r.perks.map(p => p.id).join(',') === curIds ? '<span class="tag">적용 중</span>' : ''}</div>`).join('');
+
+  h += '<div class="sec">내 룬 페이지</div>' + pages.map(p => `<div class="card ${p.id === curPage?.id ? 'cur' : ''}" onclick="selectPage(${p.id})">
+      <img class="ks" src="${asset(perkMap[p.selectedPerkIds?.[0]]?.iconPath)}"><div class="grow"><b>${esc(p.name)}</b></div>
+      ${p.id === curPage?.id ? '<span class="tag">사용 중</span>' : ''}</div>`).join('');
+
+  h += `<div class="sec">직접 고르기 <span style="color:var(--dim);font-weight:400;font-size:12px">— 사용 중인 페이지가 바로 바뀝니다</span></div>
+    <div class="rrow">${styles.map(s => `<img class="st ${s.id === edit.primary ? 'on' : ''}" src="${asset(s.iconPath)}" onclick="setPrimary(${s.id})">`).join('')}</div>
+    ${mainRowsOf(edit.primary).map((sl, r) => `<div class="rrow ${r === 0 ? 'ksr' : ''}">${sl.perks.map(id => pk(id, edit.perks[r] === id, `pickPerk(${r},${id})`)).join('')}</div>`).join('')}
+    <div class="subh">보조 룬 (2개)</div>
+    <div class="rrow">${styles.filter(s => s.id !== edit.primary).map(s => `<img class="st ${s.id === edit.sub ? 'on' : ''}" src="${asset(s.iconPath)}" onclick="setSub(${s.id})">`).join('')}</div>
+    ${subRowsOf(S.id).map(sl => `<div class="rrow">${sl.perks.map(id => pk(id, edit.subPerks.includes(id), `pickSub(${id})`)).join('')}</div>`).join('')}
+    <div class="subh">능력치</div>
+    ${shardRowsOf(edit.primary).map((sl, r) => `<div class="rrow shr">${sl.perks.map(id => pk(id, edit.shards[r] === id, `pickShard(${r},${id})`)).join('')}</div>`).join('')}
+    <div style="height:30px"></div>`;
+  el.innerHTML = h;
+  if (setRuneStatus.last) setRuneStatus(...setRuneStatus.last);
+}
+
+function setTab(t) {
+  tab = t;
+  if (t === 'rune') { renderRunes(); refreshRunes(); }
+  if (t === 'spell') { const el = $('#pane-spell'); if (el) el.dataset.key = ''; loadSpells().then(renderSpells).catch(e => toast('스펠 목록 실패: ' + e.message)); }
+  render();
+  window.scrollTo(0, 0);
+}
+
+function myActions() {
+  if (!session) return {};
+  const me = session.localPlayerCellId;
+  const flat = (session.actions || []).flat();
+  // 픽 선언 단계: 밴 차례가 아니라 내 픽 칸에 챔피언을 "미리 올려두는" 단계 (확정 아님)
+  if (session.timer && session.timer.phase === 'PLANNING') {
+    const pick = flat.find(a => a.actorCellId === me && a.type === 'pick' && !a.completed);
+    return { current: undefined, target: pick, flat, planning: true };
+  }
+  const current = flat.find(a => a.actorCellId === me && a.isInProgress && !a.completed);
+  const nextPick = flat.find(a => a.actorCellId === me && a.type === 'pick' && !a.completed);
+  return { current, target: current || nextPick, flat };
+}
+
+async function hover(id) {
+  const { target } = myActions();
+  if (!target) return;
+  selected = id;
+  render();
+  try { await lcu(`/lol-champ-select/v1/session/actions/${target.id}`, 'PATCH', { championId: id }); }
+  catch (e) { toast('선택 실패: ' + e.message); }
+}
+
+async function lockIn() {
+  const { current } = myActions();
+  if (!current || !selected) return;
+  const verb = current.type === 'ban' ? '밴' : '픽';
+  $('#lock').disabled = true;
+  const champ = selected, aid = current.id;
+  const isDone = async () => {
+    await new Promise(r => setTimeout(r, 500));
+    const s = await lcu('/lol-champ-select/v1/session');
+    const a = (s.actions || []).flat().find(x => x.id === aid);
+    return !a || a.completed;
+  };
+  try {
+    // 챔피언과 확정을 한 번에 보냄 (/complete 만 쓰면 챔피언 없이 확정 시도되어 거부됨)
+    await lcu(`/lol-champ-select/v1/session/actions/${aid}`, 'PATCH', { championId: champ, completed: true });
+    if (!(await isDone())) {
+      await lcu(`/lol-champ-select/v1/session/actions/${aid}/complete`, 'POST', { championId: champ });
+      if (!(await isDone())) throw new Error('클라이언트가 확정을 받아주지 않았습니다');
+    }
+    toast(`${champs[champ]?.name || ''} ${verb} 확정!`);
+    selected = null;
+  } catch (e) { toast(`${verb} 실패: ` + e.message); }
+  poll();
+}
+$('#lock').onclick = lockIn;
+
+async function poll() {
+  try {
+    phase = await lcu('/lol-gameflow/v1/gameflow-phase');
+    $('#conn').className = 'ok';
+    if (phase === 'ChampSelect') {
+      await loadChamps();
+      if (!spells) await loadSpells().catch(() => {});
+      // 세션은 매번, 고를 수 있는 챔피언 목록은 3번에 한 번만 갱신
+      poll.n = (poll.n || 0) + 1;
+      const needPool = !session || poll.n % 3 === 0;
+      const [s, pickable, bannable] = await Promise.all([
+        lcu('/lol-champ-select/v1/session'),
+        needPool ? lcu('/lol-champ-select/v1/pickable-champion-ids').catch(() => []) : session._pickable,
+        needPool ? lcu('/lol-champ-select/v1/bannable-champion-ids').catch(() => []) : session._bannable,
+      ]);
+      session = s; session._pickable = pickable; session._bannable = bannable;
+      if (tab === 'rune') {
+        const cid = myChampId();
+        if (cid && styles && (!recs || recs.champ !== cid)) loadRecs();   // 챔피언 바뀌면 추천 룬 자동 갱신
+        if (poll.n % 2 === 0) syncRunes();
+      }
+      // 남은 시간은 클라이언트가 마지막으로 갱신한 시점(internalNowInEpochMs) 기준이므로 그 시각에서 계산
+      const t = s.timer || {};
+      timerInfinite = !!t.isInfinite;
+      timerEnd = t.internalNowInEpochMs
+        ? t.internalNowInEpochMs + (t.adjustedTimeLeftInPhase || 0) - clockOffset
+        : Date.now() + (t.adjustedTimeLeftInPhase || 0);
+      const { target } = myActions();
+      if (target && target.id !== lastActionId) {
+        lastActionId = target.id;
+        selected = target.championId > 0 ? target.championId : null;
+        if (navigator.vibrate && target.isInProgress) navigator.vibrate(200);
+      }
+      await loadCsInfo();
+    } else if (phase === 'GameStart' || phase === 'InProgress') {
+      loadInfo = await fetch('/api/loading', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null);
+      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ';
+    } else if (phase === 'Lobby') {
+      startNotified = false;
+      lobby = await lcu('/lol-lobby/v2/lobby').catch(() => null);
+      session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ';
+    } else { session = null; lastActionId = null; selected = null; csInfo = null; recs = null; edit = null; tab = 'champ'; }
+  } catch (e) {
+    $('#conn').className = '';
+    phase = e.status === 503 ? 'Offline' : 'Error';
+    session = null;
+  }
+  render();
+}
+
+// ---------- 양 팀 실시간 현황 ----------
+// 각 플레이어의 상태를 actions 기준으로 계산: 확정 / 고르는 중(호버) / 미리 선택(선언) / 밴 중
+function cellState(p, flat) {
+  const mine = flat.filter(a => a.actorCellId === p.cellId);
+  const pa = mine.filter(a => a.type === 'pick').pop();
+  const planningPhase = session.timer && session.timer.phase === 'PLANNING';
+  const ba = planningPhase ? null : mine.find(a => a.type === 'ban' && a.isInProgress && !a.completed);
+  let champ = 0, state = 'none';
+  if (pa) {
+    if (pa.completed && pa.championId > 0) { champ = pa.championId; state = 'locked'; }
+    else if (pa.isInProgress) { champ = pa.championId > 0 ? pa.championId : (p.championPickIntent || 0); state = 'picking'; }
+    else if (p.championPickIntent > 0) { champ = p.championPickIntent; state = 'intent'; }
+  } else if (p.championId > 0) { champ = p.championId; state = 'locked'; }
+  else if (p.championPickIntent > 0) { champ = p.championPickIntent; state = 'intent'; }
+  return { champ, state, banning: !!ba, banChamp: ba ? ba.championId : 0 };
+}
+
+function slotHtml(p, side, idx, isMe, flat) {
+  const s = cellState(p, flat);
+  const sp = id => spells && spells.find(x => x.id === id);
+  const img = s.champ > 0 ? `<img class="ci ${s.state === 'intent' ? 'dim' : s.state === 'picking' ? 'hov' : ''}" src="${icon(s.champ)}">` : '<div class="ci"></div>';
+  const name = s.champ > 0 && champs[s.champ] ? champs[s.champ].name : '';
+  const cls = side === 'ally' ? 't-ally' : 't-enemy';
+  const label = s.banning ? `<span class="st2 ${cls}">밴 고르는 중${s.banChamp > 0 && champs[s.banChamp] ? ': ' + esc(champs[s.banChamp].name) : '…'}</span>`
+    : s.state === 'picking' ? `<span class="st2 ${cls}">픽 고르는 중…</span>`
+    : s.state === 'intent' ? '<span class="st2" style="color:var(--dim)">미리 선택</span>'
+    : s.state === 'locked' ? '<span class="st2" style="color:var(--green)">확정</span>' : '';
+  const who = side === 'ally' ? (isMe ? '나' : esc(p.gameName || '')) : (esc(p.gameName || '') || `상대 ${idx + 1}`);
+  const spl = side === 'ally' && spells && (p.spell1Id || p.spell2Id)
+    ? `<div class="spl"><img src="${asset(sp(p.spell1Id)?.iconPath)}"><img src="${asset(sp(p.spell2Id)?.iconPath)}"></div>` : '';
+  const active = s.banning || s.state === 'picking';
+  return `<div class="slot ${isMe ? 'me' : ''} ${active ? 'act-' + side : ''}">${img}
+    <div class="info"><div class="nm">${esc(name) || '<span style="color:var(--dim);font-weight:400">-</span>'}</div>
+    <div class="pos">${POS[p.assignedPosition || ''] || ''} ${who}</div>${label}</div>${spl}</div>`;
+}
+
+function banSlotsHtml(flat, ally, fallback) {
+  const acts = flat.filter(a => a.type === 'ban' && !!a.isAllyAction === ally);
+  if (!acts.length) return (fallback || []).map(id => `<div class="bslot">${id > 0 ? `<img src="${icon(id)}">` : '✕'}</div>`).join('');
+  return acts.map(a => {
+    if (a.completed) return `<div class="bslot">${a.championId > 0 ? `<img src="${icon(a.championId)}">` : '✕'}</div>`;
+    if (a.isInProgress) return `<div class="bslot live">${a.championId > 0 ? `<img src="${icon(a.championId)}">` : ''}</div>`;
+    return '<div class="bslot"></div>';
+  }).join('');
+}
+
+function boardHtml(flat) {
+  const me = session.localPlayerCellId;
+  const t = session.timer || {};
+  const live = flat.filter(a => a.isInProgress && !a.completed);
+  const desc = side => {
+    const l = live.filter(a => !!a.isAllyAction === (side === 'ally'));
+    if (!l.length) return '';
+    const kind = l.some(a => a.type === 'ban') ? '밴' : '픽';
+    return `<span class="t-${side}">● ${side === 'ally' ? '우리 팀' : '상대 팀'} ${kind} 중${l.length > 1 ? ` (${l.length}명)` : ''}</span>`;
+  };
+  let status = '';
+  if (t.phase === 'PLANNING') status = '<span style="color:var(--dim)">픽 선언 단계</span>';
+  else if (t.phase === 'FINALIZATION') status = '<span style="color:var(--green)">준비 단계 — 룬·스펠 변경 가능</span>';
+  else if (t.phase === 'GAME_STARTING') status = '<span style="color:var(--green)">게임 시작 중</span>';
+  else status = (desc('ally') + desc('enemy')) || '<span style="color:var(--dim)">대기 중</span>';
+
+  // 전체 진행 순서 (위: 픽, 얇은 줄: 밴) — 파랑 = 우리 팀, 빨강 = 상대 팀
+  const order = flat.filter(a => a.type === 'ban' || a.type === 'pick');
+  const tl = order.length ? `<div class="tl">${order.map(a => `<i class="${a.isAllyAction ? 'ally' : 'enemy'} ${a.type} ${a.completed ? 'done' : a.isInProgress ? 'now' : ''}"></i>`).join('')}</div>` : '';
+
+  const bans = session.bans || {};
+  return `<div class="status">${status}</div>${tl}
+    <div class="bans"><div>${banSlotsHtml(flat, true, bans.myTeamBans)}</div><div style="justify-content:flex-end">${banSlotsHtml(flat, false, bans.theirTeamBans)}</div></div>
+    <div class="teams" style="margin-top:8px">
+      <div class="team">${(session.myTeam || []).map((p, i) => slotHtml(p, 'ally', i, p.cellId === me, flat)).join('')}</div>
+      <div class="team enemy">${(session.theirTeam || []).map((p, i) => slotHtml(p, 'enemy', i, false, flat)).join('')}</div>
+    </div>`;
+}
+
+function render() {
+  const main = $('#main'), footer = $('#footer');
+  $('#phase').textContent = phase === 'Offline' ? '롤 클라이언트 꺼짐' : phase === 'Error' ? '서버 연결 끊김' : (PHASE[phase] || phase || '');
+
+  if (phase !== 'ChampSelect') {
+    footer.hidden = true; $('#timer').textContent = ''; gridKey = '';
+    if (phase === 'Lobby') { renderLobby(main); return; }
+    if (phase === 'GameStart' || phase === 'InProgress') { renderLoading(main); return; }
+    if (phase !== 'GameStart' && phase !== 'InProgress' && phase !== 'ChampSelect') startNotified = false;
+    if (render.shown === phase) return;   // 같은 화면은 다시 그리지 않음 (버튼 탭 유지)
+    render.shown = phase;
+    if (phase === 'ReadyCheck') {
+      main.innerHTML = `<div class="center"><div style="font-size:22px;color:var(--text);font-weight:800">매칭이 잡혔습니다!</div>
+        <button class="big accept" id="acc">수락</button><button class="big decline" id="dec">거절</button></div>`;
+      $('#acc').onclick = () => lcu('/lol-matchmaking/v1/ready-check/accept', 'POST').then(() => toast('수락했습니다')).catch(e => toast('실패: ' + e.message));
+      $('#dec').onclick = () => lcu('/lol-matchmaking/v1/ready-check/decline', 'POST').then(() => toast('거절했습니다')).catch(e => toast('실패: ' + e.message));
+      if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    } else if (phase === 'Matchmaking') {
+      main.innerHTML = `<div class="center">매칭을 찾는 중… 잡히면 수락 버튼이 뜹니다.<button class="big decline" id="q">매칭 취소</button></div>`;
+      $('#q').onclick = () => lcu('/lol-lobby/v2/lobby/matchmaking/search', 'DELETE').then(() => toast('매칭 취소')).catch(e => toast('실패: ' + e.message));
+    } else {
+      main.innerHTML = `<div class="center">${phase === 'Offline' ? 'PC에서 롤 클라이언트를 켜 주세요.' : phase === 'Error' ? 'PC의 밴픽 서버가 켜져 있는지 확인하세요.' : '챔피언 선택이 시작되면 여기에 표시됩니다.'}</div>`;
+    }
+    return;
+  }
+
+  render.shown = phase;
+  const { current, target, flat, planning } = myActions();
+  const me =session.localPlayerCellId;
+  const mode = target ? target.type : null;
+  // 클라이언트가 주는 밴/픽 가능 목록이 비었거나 [-1] 처럼 무의미한 경우가 있음(일부 모드) →
+  // 그럴 땐 전체 챔피언에서 이미 밴/픽된 챔피언만 빼서 보여줌
+  const rawPool = ((mode === 'ban' ? session._bannable : session._pickable) || []).filter(id => id > 0);
+  let pool;
+  if (rawPool.length >= 5) pool = new Set(rawPool);
+  else {
+    const taken = new Set(flat.filter(a => a.completed && a.championId > 0).map(a => a.championId));
+    if (mode === 'ban' && session.disallowBanningTeammateHoveredChampions)
+      for (const p of session.myTeam || []) if (p.cellId !== me && p.championPickIntent > 0) taken.add(p.championPickIntent);
+    pool = new Set(Object.keys(champs).map(Number).filter(id => !taken.has(id)));
+  }
+
+  let banner;
+  if (current) banner = `<div class="banner turn-${current.type}">지금 내 ${current.type === 'ban' ? '<b>밴</b>' : '<b>픽</b>'} 차례입니다!</div>`;
+  else if (planning && target) banner = `<div class="banner turn-pick">픽 선언 단계 — 할 챔피언을 눌러 초상화를 미리 올려두세요 (확정 아님)</div>`;
+  else if (target) banner = `<div class="banner">내 차례 전입니다. 미리 챔피언을 골라 두면 클라이언트에 표시됩니다.</div>`;
+  else banner = `<div class="banner">${(session.timer && session.timer.phase === 'FINALIZATION') ? '선택 완료 — 게임 시작 대기 중' : '다른 플레이어 차례입니다'}</div>`;
+
+  const header = banner + boardHtml(flat);
+
+  // 챔피언 그리드는 내용이 바뀔 때만 다시 그림 (검색창 포커스 유지)
+  if (!$('#tabs')) {
+    main.innerHTML = `<div id="top"></div>
+      <div class="tabs" id="tabs"><button data-t="champ">챔피언</button><button data-t="rune">룬</button><button data-t="spell">스펠</button></div>
+      <section id="pane-champ">
+        <div class="tools"><input id="search" placeholder="챔피언 검색 (초성 가능: ㄱㄹ)" autocomplete="off"><button id="favToggle">★</button></div>
+        <div class="hint">★ 즐겨찾기: 챔피언을 길게 누르세요</div><div class="grid" id="grid"></div>
+      </section>
+      <section id="pane-rune" hidden></section>
+      <section id="pane-spell" hidden></section>`;
+    $('#search').value = query;
+    $('#search').oninput = e => { query = e.target.value; render(); };
+    $('#favToggle').onclick = () => { favOnly = !favOnly; render(); };
+    $('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) setTab(b.dataset.t); };
+  }
+  for (const b of document.querySelectorAll('#tabs button')) b.className = b.dataset.t === tab ? 'on' : '';
+  $('#pane-champ').hidden = tab !== 'champ';
+  $('#pane-rune').hidden = tab !== 'rune';
+  $('#pane-spell').hidden = tab !== 'spell';
+  if (tab === 'spell') renderSpells();
+  if ($('#top').dataset.h !== header) { $('#top').innerHTML = header; $('#top').dataset.h = header; }
+  $('#favToggle').className = favOnly ? 'on' : '';
+
+  let list = Object.values(champs).filter(c => (!mode || pool.has(c.id)) && matches(c, query) && (!favOnly || favs.has(c.id)));
+  list.sort((a, b) => (favs.has(b.id) - favs.has(a.id)) || a.name.localeCompare(b.name, 'ko'));
+  const key = list.map(c => c.id).join(',') + '|' + selected + '|' + [...favs].join(',');
+  if (key !== gridKey) {
+    gridKey = key;
+    $('#grid').innerHTML = list.length ? list.map(c => `<div class="ch ${c.id === selected ? 'sel' : ''}" data-id="${c.id}">
+      ${favs.has(c.id) ? '<div class="star">★</div>' : ''}<img loading="lazy" src="${icon(c.id)}"><span>${c.name}</span></div>`).join('')
+      : `<div class="hint" style="grid-column:1/-1">${target ? '해당하는 챔피언이 없습니다' : '지금은 고를 수 있는 챔피언이 없습니다'}</div>`;
+  }
+
+  footer.hidden = !target || tab !== 'champ';
+  const btn = $('#lock');
+  btn.className = mode === 'ban' ? 'ban' : '';
+  const nm = selected && champs[selected] ? champs[selected].name : '';
+  if (planning) { btn.disabled = true; btn.className = ''; btn.textContent = nm ? `${nm} 선언됨 — 밴 뒤 내 차례에 확정` : '선언할 챔피언을 누르세요'; }
+  else if (!current) { btn.disabled = true; btn.textContent = nm ? `${nm} 선택됨 (차례 대기)` : '내 차례가 아닙니다'; }
+  else if (!selected) { btn.disabled = true; btn.textContent = mode === 'ban' ? '밴할 챔피언을 선택하세요' : '픽할 챔피언을 선택하세요'; }
+  else { btn.disabled = false; btn.textContent = `${nm} ${mode === 'ban' ? '밴' : '픽'} 확정`; }
+}
+
+// 그리드 탭 = 선택, 길게 누르기 = 즐겨찾기
+let pressT = null, longPressed = false;
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.ch[data-id]'); if (!el) return;
+  longPressed = false;
+  pressT = setTimeout(() => {
+    longPressed = true; const id = +el.dataset.id;
+    favs.has(id) ? favs.delete(id) : favs.add(id);
+    localStorage.setItem('favs', JSON.stringify([...favs]));
+    toast(`${champs[id].name} 즐겨찾기 ${favs.has(id) ? '추가' : '해제'}`);
+    render();
+  }, 550);
+});
+['pointerup', 'pointercancel', 'pointermove'].forEach(t => document.addEventListener(t, e => { if (t !== 'pointermove' || Math.abs(e.movementY) > 4) clearTimeout(pressT); }));
+document.addEventListener('click', e => {
+  const el = e.target.closest('.ch[data-id]'); if (!el || longPressed) return;
+  hover(+el.dataset.id);
+});
+document.addEventListener('contextmenu', e => { if (e.target.closest('.ch')) e.preventDefault(); });
+
+setInterval(() => {
+  if (phase === 'ChampSelect' && timerEnd) $('#timer').textContent = timerInfinite ? '∞' : Math.max(0, Math.ceil((timerEnd - Date.now()) / 1000));
+}, 250);
+
+(async function loop() { await poll(); setTimeout(loop, phase === 'ChampSelect' ? 600 : 1000); })();
+</script>
+</body>
+</html>
