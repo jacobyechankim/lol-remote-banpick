@@ -33,6 +33,7 @@ public static class GameWin {
     [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 "@
@@ -112,31 +113,43 @@ function Get-LcuPhase {
     return ([Text.Encoding]::UTF8.GetString($r.Bytes)).Trim('"')
 }
 
-# 인게임 Live Client API: 게임이 실제로 시작되면 gameTime 이 나옴 (로딩 중엔 응답 없음)
-function Get-LiveGameTime {
+# 인게임 Live Client API
+# 주의: 로딩 중에도 응답하며 gameTime 이 0.014 같은 값에 멈춰 있음 → gameTime > 0 으로 판단하면 안 됨
+# 실제 시작 판단: 이벤트 목록에 "GameStart" 가 생기면 시작 (예비로 gameTime 2초 이상)
+function Get-LiveJson([string]$path) {
+    $req = [Net.HttpWebRequest]::Create("https://127.0.0.1:2999$path")
+    $req.Timeout = 800
+    $resp = $req.GetResponse()
+    try { return (New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json } finally { $resp.Close() }
+}
+function Get-LiveGameState {
+    $st = @{ time = $null; started = $false }
+    try { $st.time = [double](Get-LiveJson '/liveclientdata/gamestats').gameTime } catch { return $st }
     try {
-        $req = [Net.HttpWebRequest]::Create('https://127.0.0.1:2999/liveclientdata/gamestats')
-        $req.Timeout = 800
-        $resp = $req.GetResponse()
-        try { $j = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd() | ConvertFrom-Json } finally { $resp.Close() }
-        return [double]$j.gameTime
-    } catch { return $null }
+        $ev = Get-LiveJson '/liveclientdata/eventdata'
+        if (@($ev.Events | Where-Object { $_.EventName -eq 'GameStart' }).Count) { $st.started = $true }
+    } catch {}
+    if ($st.time -ge 2) { $st.started = $true }
+    return $st
 }
 
 function Get-GameProcess { Get-Process -Name 'League of Legends' -ErrorAction SilentlyContinue | Select-Object -First 1 }
 
 function Get-LoadingInfo {
     $proc = Get-GameProcess
-    $info = [ordered]@{ phase = (Get-LcuPhase); running = [bool]$proc; gameTime = $null; myLoad = 'unknown'; window = $false; pct = $null; myTeamTop = $null }
+    $info = [ordered]@{ phase = (Get-LcuPhase); running = [bool]$proc; started = $false; gameTime = $null; myLoad = 'unknown'; window = $false; pct = $null; myTeamTop = $null }
     if ($proc) {
-        $info.gameTime = Get-LiveGameTime
-        if ($info.gameTime -eq $null -or $info.gameTime -le 0) {
+        $gs = Get-LiveGameState
+        $info.started = $gs.started
+        $info.gameTime = $gs.time
+        if (-not $gs.started) {
             $info.pct = Get-LoadingPercents
             if ($script:LoadPct.teamTop -eq $null) { $script:LoadPct.teamTop = Get-MyTeamTop }
             $info.myTeamTop = $script:LoadPct.teamTop
         }
-        $info.window = ([GameWin]::FindWindow('RiotWindowClass', $null) -ne [IntPtr]::Zero)
-        # 이번 게임의 로그(r3dlog)에서 내 로딩 시작/완료 확인
+        $info.window = ([GameWin]::FindWindow('RiotWindowClass', [NullString]::Value) -ne [IntPtr]::Zero)
+        # 이번 게임의 로그(r3dlog)에서 내 로딩 시작/완료 확인 (게임이 시작된 뒤엔 로그가 계속 커지므로 읽지 않음)
+        if ($gs.started) { $info.myLoad = 'done'; return $info }
         $gl = Join-Path $LolDir 'Logs\GameLogs'
         $d = Get-ChildItem $gl -Directory -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $proc.StartTime.AddSeconds(-10) } | Sort-Object CreationTime -Descending | Select-Object -First 1
         if ($d) {
@@ -153,15 +166,23 @@ function Get-LoadingInfo {
     return $info
 }
 
-# 로딩 중(게임 시작 전)이고 게임 창이 떠 있을 때만, 게임 창 영역만 캡처
+# 게임(로딩 포함) 중이고, 게임 창이 맨 앞에 있을 때만 게임 창 영역을 캡처
+# 게임은 DirectX 로 그려서 창 내용만 따로 찍을 수 없으므로(PrintWindow 는 검은 화면) 화면 복사를 쓰고,
+# 대신 게임 창이 맨 앞이 아니면 찍지 않아서 다른 창(메신저, 브라우저 등)이 폰으로 가지 않게 함
+# 이유는 $script:ShotWhy 에 남김: no-game / minimized / not-front
+$script:ShotGate = @{ at = [datetime]::MinValue; ok = $false }
 function Get-GameBitmap {
-    $phase = Get-LcuPhase
-    if ($phase -ne 'GameStart' -and $phase -ne 'InProgress') { return $null }
-    if (-not (Get-GameProcess)) { return $null }
-    $t = Get-LiveGameTime
-    if ($t -ne $null -and $t -gt 0) { return $null }   # 게임이 시작됐으면 더 이상 화면을 찍지 않음
-    $h = [GameWin]::FindWindow('RiotWindowClass', $null)
-    if ($h -eq [IntPtr]::Zero -or [GameWin]::IsIconic($h)) { return $null }
+    $script:ShotWhy = 'no-game'
+    # 클라이언트 단계/게임 실행 확인은 2초에 한 번만 (사진은 1초에 여러 장 요청되므로)
+    if (((Get-Date) - $script:ShotGate.at).TotalSeconds -ge 2) {
+        $phase = Get-LcuPhase
+        $script:ShotGate = @{ at = Get-Date; ok = (($phase -eq 'GameStart' -or $phase -eq 'InProgress') -and [bool](Get-GameProcess)) }
+    }
+    if (-not $script:ShotGate.ok) { return $null }
+    $h = [GameWin]::FindWindow('RiotWindowClass', [NullString]::Value)
+    if ($h -eq [IntPtr]::Zero) { return $null }
+    if ([GameWin]::IsIconic($h)) { $script:ShotWhy = 'minimized'; return $null }
+    if ([GameWin]::GetForegroundWindow() -ne $h) { $script:ShotWhy = 'not-front'; return $null }
     $r = New-Object GameWin+RECT
     [void][GameWin]::GetWindowRect($h, [ref]$r)
     $w = $r.Right - $r.Left; $hh = $r.Bottom - $r.Top
@@ -243,19 +264,20 @@ function Get-MyTeamTop {
     return $null
 }
 
-# 로딩 화면 사진 (폰 표시용, 가로 최대 1280 JPEG)
-function Get-LoadingShot {
+# 게임 화면 사진 (폰 표시용). 빠르게 여러 장 보내도록 가로 960, 화질 60 (한 장 약 50KB)
+$script:JpegEnc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+function Get-GameShot {
     $bmp = Get-GameBitmap
     if (-not $bmp) { return $null }
     $w = $bmp.Width; $hh = $bmp.Height
-    $tw = [Math]::Min(1280, $w); $th = [int]($hh * $tw / $w)
+    $tw = [Math]::Min(960, $w); $th = [int]($hh * $tw / $w)
     $small = New-Object Drawing.Bitmap $tw, $th
     $g2 = [Drawing.Graphics]::FromImage($small)
-    $g2.InterpolationMode = 'HighQualityBilinear'
+    $g2.InterpolationMode = 'Bilinear'
     $g2.DrawImage($bmp, 0, 0, $tw, $th); $g2.Dispose(); $bmp.Dispose()
-    $enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+    $enc = $script:JpegEnc
     $ep = New-Object Drawing.Imaging.EncoderParameters 1
-    $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]70)
+    $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]60)
     $ms = New-Object IO.MemoryStream
     $small.Save($ms, $enc, $ep); $small.Dispose()
     return $ms.ToArray()
@@ -334,10 +356,10 @@ try {
                 Send-Response $ctx 200 'application/json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($json)) @{ 'Cache-Control' = 'no-store' }
                 continue
             }
-            if ($path -eq '/api/loading.jpg') {
-                $img = Get-LoadingShot
+            if ($path -eq '/api/screen.jpg') {
+                $img = Get-GameShot
                 if ($img) { Send-Response $ctx 200 'image/jpeg' $img @{ 'Cache-Control' = 'no-store' } }
-                else { Send-Response $ctx 404 'text/plain' ([Text.Encoding]::UTF8.GetBytes('no loading screen')) }
+                else { Send-Response $ctx 404 'text/plain' ([Text.Encoding]::UTF8.GetBytes($script:ShotWhy)) @{ 'Cache-Control' = 'no-store' } }
                 continue
             }
 

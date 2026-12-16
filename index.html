@@ -147,7 +147,8 @@ let loadInfo = null, startNotified = false;
 const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function renderLoading(main) {
   const L = loadInfo || {};
-  const started = L.gameTime != null && L.gameTime > 0;
+  // 로딩 중에도 gameTime 이 0.014 처럼 0보다 큰 값으로 나오므로, 서버의 GameStart 이벤트 판단(started)만 믿음
+  const started = !!L.started;
   if (started && !startNotified) { startNotified = true; if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]); }
   const key = 'Load|' + [L.running, L.myLoad, started, L.window].join(',');
   if (render.shown !== key) {
@@ -161,11 +162,11 @@ function renderLoading(main) {
         ${step(myDone || started, L.running && !myDone && !started, myDone || started ? '내 로딩 완료' : '내 로딩 중')}
         ${step(started, myDone && !started, started ? '모두 로딩 완료 · 게임 시작' : '다른 플레이어 로딩 기다리는 중')}
       </div>
-      ${started
-        ? '<div class="gtime" id="gtime"></div><div class="started">PC로 돌아가세요!</div>'
-        : L.window
-          ? '<div id="gauges" class="gauges"></div><img id="lshot" class="lshot" alt="로딩 화면"><div class="hint">PC 로딩 화면 실시간 (약 1초마다 갱신) · 누르면 크게</div>'
-          : '<div class="hint">게임 창이 뜨면 로딩 게이지와 로딩 화면이 여기에 나와요</div>'}
+      ${started ? '<div class="gtime" id="gtime"></div>' : ''}
+      ${!started && L.window ? '<div id="gauges" class="gauges"></div>' : ''}
+      ${L.window
+        ? '<img id="lshot" class="lshot" alt="게임 화면"><div class="hint" id="shotmsg">PC 게임 화면 실시간 · 누르면 크게</div>'
+        : '<div class="hint">게임 창이 뜨면 로딩 게이지와 게임 화면이 여기에 나와요</div>'}
     </div>`;
     const img = $('#lshot');
     if (img) { img.onclick = () => img.requestFullscreen && img.requestFullscreen(); if (!shotLoop.on) shotLoop(); }
@@ -197,14 +198,41 @@ function renderGauges(L) {
     : `가장 느린 사람 ${min}%` + (known.length < 10 ? ` (${10 - known.length}명 아직 못 읽음)` : '');
   el.innerHTML = rows.join('') + `<div class="hint" style="text-align:center">${summary}</div>`;
 }
-// 이전 사진이 다 받아진 뒤에 다음 사진을 요청 (요청이 쌓이지 않게)
-function shotLoop() {
+// 게임 화면 실시간: 이전 사진이 다 받아지면 바로 다음 사진을 요청 (요청이 쌓이지 않게, 초당 몇 장)
+// 폰 화면이 꺼지거나 다른 앱으로 가면 멈춰서 데이터를 아낌
+const SHOT_WHY = {
+  'not-front': 'PC에서 게임 창이 맨 앞에 있지 않아서 화면을 보내지 않아요 (다른 창이 보이지 않게)',
+  'minimized': 'PC에서 게임 창이 최소화돼 있어요',
+  'no-game': '게임 화면을 기다리는 중…',
+};
+let shotUrl = null, shotFrames = 0, shotFpsAt = Date.now();
+async function shotLoop() {
   if (!$('#lshot')) { shotLoop.on = false; return; }
   shotLoop.on = true;
-  const next = new Image();
-  next.onload = () => { const cur = $('#lshot'); if (cur) cur.src = next.src; setTimeout(shotLoop, 900); };
-  next.onerror = () => setTimeout(shotLoop, 2000);
-  next.src = '/api/loading.jpg?t=' + Date.now();
+  if (document.hidden) { setTimeout(shotLoop, 1000); return; }
+  let wait = 120;
+  try {
+    const r = await fetch('/api/screen.jpg?t=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
+    const img = $('#lshot'), msg = $('#shotmsg');
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob());
+      if (img) { img.src = url; img.style.opacity = 1; }
+      if (shotUrl) URL.revokeObjectURL(shotUrl);
+      shotUrl = url;
+      shotFrames++;
+      const dt = Date.now() - shotFpsAt;
+      if (dt >= 3000) {
+        if (msg) msg.textContent = `PC 게임 화면 실시간 · 초당 ${(shotFrames * 1000 / dt).toFixed(1)}장 · 누르면 크게`;
+        shotFrames = 0; shotFpsAt = Date.now();
+      }
+    } else {
+      const why = (await r.text()).trim();
+      if (img) img.style.opacity = 0.35;
+      if (msg) msg.textContent = SHOT_WHY[why] || '게임 화면을 받을 수 없어요';
+      wait = 1000;
+    }
+  } catch (e) { wait = 2000; }
+  setTimeout(shotLoop, wait);
 }
 const LANES = [['TOP','탑'], ['JUNGLE','정글'], ['MIDDLE','미드'], ['BOTTOM','원딜'], ['UTILITY','서폿'], ['FILL','상관없음']];
 
