@@ -59,6 +59,7 @@
   .steps div.ok { color:var(--green); border-color:#1f5c3e; }
   .steps div.now { color:var(--text); border-color:var(--gold); animation:blink 1.4s infinite; }
   .lshot { width:100%; border-radius:8px; border:1px solid var(--line); background:#000; min-height:120px; }
+  .lshot.mini { width:min(100%, 420px); align-self:center; }
   .gtime { font-size:44px; font-weight:800; font-variant-numeric:tabular-nums; color:var(--gold); }
   .gauges { width:100%; max-width:420px; display:flex; flex-direction:column; gap:8px; }
   .grow2 { display:flex; flex-direction:column; gap:4px; }
@@ -198,33 +199,33 @@ function renderGauges(L) {
     : `가장 느린 사람 ${min}%` + (known.length < 10 ? ` (${10 - known.length}명 아직 못 읽음)` : '');
   el.innerHTML = rows.join('') + `<div class="hint" style="text-align:center">${summary}</div>`;
 }
-// 게임 화면 실시간: 이전 사진이 다 받아지면 바로 다음 사진을 요청 (요청이 쌓이지 않게, 초당 몇 장)
+// 게임 화면 실시간: 초당 1장 (이전 사진이 다 받아진 뒤에 다음 요청, 요청이 쌓이지 않게)
+// 로딩 중엔 화면 전체, 게임이 시작되면 서버가 미니맵만 보내줌 (X-Shot: minimap)
 // 폰 화면이 꺼지거나 다른 앱으로 가면 멈춰서 데이터를 아낌
 const SHOT_WHY = {
   'not-front': 'PC에서 게임 창이 맨 앞에 있지 않아서 화면을 보내지 않아요 (다른 창이 보이지 않게)',
   'minimized': 'PC에서 게임 창이 최소화돼 있어요',
   'no-game': '게임 화면을 기다리는 중…',
 };
-let shotUrl = null, shotFrames = 0, shotFpsAt = Date.now();
+const SHOT_EVERY = 1000;
+let shotUrl = null;
 async function shotLoop() {
   if (!$('#lshot')) { shotLoop.on = false; return; }
   shotLoop.on = true;
   if (document.hidden) { setTimeout(shotLoop, 1000); return; }
-  let wait = 120;
+  const t0 = Date.now();
+  let wait = SHOT_EVERY;
   try {
-    const r = await fetch('/api/screen.jpg?t=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' });
+    const r = await fetch('/api/screen.jpg?t=' + t0, { credentials: 'same-origin', cache: 'no-store' });
     const img = $('#lshot'), msg = $('#shotmsg');
     if (r.ok) {
+      const mini = r.headers.get('X-Shot') === 'minimap';
       const url = URL.createObjectURL(await r.blob());
-      if (img) { img.src = url; img.style.opacity = 1; }
+      if (img) { img.src = url; img.style.opacity = 1; img.classList.toggle('mini', mini); }
       if (shotUrl) URL.revokeObjectURL(shotUrl);
       shotUrl = url;
-      shotFrames++;
-      const dt = Date.now() - shotFpsAt;
-      if (dt >= 3000) {
-        if (msg) msg.textContent = `PC 게임 화면 실시간 · 초당 ${(shotFrames * 1000 / dt).toFixed(1)}장 · 누르면 크게`;
-        shotFrames = 0; shotFpsAt = Date.now();
-      }
+      if (msg) msg.textContent = (mini ? 'PC 미니맵 실시간' : 'PC 게임 화면 실시간') + ' · 1초마다 · 누르면 크게';
+      wait = Math.max(0, SHOT_EVERY - (Date.now() - t0));
     } else {
       const why = (await r.text()).trim();
       if (img) img.style.opacity = 0.35;

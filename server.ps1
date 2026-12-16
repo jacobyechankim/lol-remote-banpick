@@ -3,7 +3,7 @@
 # 실행: 관리자 PowerShell 에서  powershell -ExecutionPolicy Bypass -File .\server.ps1
 param(
     [int]$Port = 8765,
-    [string]$LolDir = "C:\Riot Games\League of Legends"
+    [string]$LolDir = ''   # 비워 두면 실행 중인 롤 클라이언트 위치에서 자동으로 찾음
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,8 +72,31 @@ $Allowed = @(
     @{ M = 'GET';         P = '^/lol-game-data/assets/[A-Za-z0-9_/%.-]+\.(png|jpg)$' }
 )
 
+# 롤 설치 폴더 찾기 (PC방마다 다를 수 있음)
+# 순서: -LolDir 로 지정한 폴더 → 실행 중인 롤 클라이언트(LeagueClientUx.exe)의 폴더 → 각 드라이브의 \Riot Games\League of Legends
+# lockfile(클라이언트 실행 중 표시)이 있는 폴더를 우선. 못 찾으면 3초 동안은 다시 찾지 않음
+$script:LolDirCache = $null; $script:LolDirMissAt = [datetime]::MinValue
+function Get-LolDir {
+    if ($script:LolDirCache -and (Test-Path (Join-Path $script:LolDirCache 'lockfile'))) { return $script:LolDirCache }
+    if (((Get-Date) - $script:LolDirMissAt).TotalSeconds -lt 3) { return $script:LolDirCache }
+    $cands = New-Object Collections.Generic.List[string]
+    if ($LolDir) { $cands.Add($LolDir) }
+    foreach ($p in @(Get-Process -Name 'LeagueClientUx', 'LeagueClient' -ErrorAction SilentlyContinue)) {
+        try { if ($p.Path) { $cands.Add((Split-Path -Parent $p.Path)) } } catch {}
+    }
+    foreach ($d in [IO.DriveInfo]::GetDrives()) {
+        if ($d.DriveType -eq 'Fixed') { $cands.Add((Join-Path $d.RootDirectory.FullName 'Riot Games\League of Legends')) }
+    }
+    foreach ($c in $cands) { if (Test-Path (Join-Path $c 'lockfile')) { $script:LolDirCache = $c; return $c } }
+    $script:LolDirMissAt = Get-Date
+    foreach ($c in $cands) { if (Test-Path (Join-Path $c 'LeagueClient.exe')) { $script:LolDirCache = $c; return $c } }
+    return $script:LolDirCache
+}
+
 function Get-LcuAuth {
-    $lock = Join-Path $LolDir 'lockfile'
+    $dir = Get-LolDir
+    if (-not $dir) { return $null }
+    $lock = Join-Path $dir 'lockfile'
     if (-not (Test-Path $lock)) { return $null }
     $fs = [IO.File]::Open($lock, 'Open', 'Read', 'ReadWrite')
     try { $txt = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
@@ -150,7 +173,10 @@ function Get-LoadingInfo {
         $info.window = ([GameWin]::FindWindow('RiotWindowClass', [NullString]::Value) -ne [IntPtr]::Zero)
         # 이번 게임의 로그(r3dlog)에서 내 로딩 시작/완료 확인 (게임이 시작된 뒤엔 로그가 계속 커지므로 읽지 않음)
         if ($gs.started) { $info.myLoad = 'done'; return $info }
-        $gl = Join-Path $LolDir 'Logs\GameLogs'
+        $ld = Get-LolDir
+        if (-not $ld) { try { $ld = Split-Path -Parent (Split-Path -Parent $proc.Path) } catch {} }   # 게임은 <롤 폴더>\Game 안에서 실행됨
+        if (-not $ld) { return $info }
+        $gl = Join-Path $ld 'Logs\GameLogs'
         $d = Get-ChildItem $gl -Directory -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $proc.StartTime.AddSeconds(-10) } | Sort-Object CreationTime -Descending | Select-Object -First 1
         if ($d) {
             $f = Get-ChildItem $d.FullName -Filter '*_r3dlog.txt' | Select-Object -First 1
@@ -170,14 +196,33 @@ function Get-LoadingInfo {
 # 게임은 DirectX 로 그려서 창 내용만 따로 찍을 수 없으므로(PrintWindow 는 검은 화면) 화면 복사를 쓰고,
 # 대신 게임 창이 맨 앞이 아니면 찍지 않아서 다른 창(메신저, 브라우저 등)이 폰으로 가지 않게 함
 # 이유는 $script:ShotWhy 에 남김: no-game / minimized / not-front
-$script:ShotGate = @{ at = [datetime]::MinValue; ok = $false }
-function Get-GameBitmap {
+$script:ShotGate = @{ at = [datetime]::MinValue; ok = $false; started = $false }
+
+# 게임 설정(game.cfg)의 미니맵 크기/위치
+# 크기: MinimapScale 2.4, 1080p 에서 테두리 포함 약 286px(화면 높이의 26.5%)로 실측.
+#       다른 크기 값은 실측이 없어 화면 높이 x (0.14 + 0.052 x 크기) 로 추정하고 여유를 둠
+# 위치: 기본은 오른쪽 아래, FlipMiniMap=1 이면 왼쪽 아래
+function Get-MinimapSetting {
+    $s = @{ scale = 2.4; flip = $false }
+    try {
+        $cfg = [IO.File]::ReadAllText((Join-Path (Get-LolDir) 'Config\game.cfg'))
+        if ($cfg -match '(?m)^MinimapScale=([\d.]+)') { $s.scale = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+        if ($cfg -match '(?m)^FlipMiniMap=1') { $s.flip = $true }
+    } catch {}
+    return $s
+}
+
+# 클라이언트 단계/게임 실행/게임 시작/미니맵 설정 확인은 2초에 한 번만
+function Update-ShotGate {
+    if (((Get-Date) - $script:ShotGate.at).TotalSeconds -lt 2) { return }
+    $phase = Get-LcuPhase
+    $ok = (($phase -eq 'GameStart' -or $phase -eq 'InProgress') -and [bool](Get-GameProcess))
+    $script:ShotGate = @{ at = Get-Date; ok = $ok; started = ($ok -and (Get-LiveGameState).started); mm = (Get-MinimapSetting) }
+}
+
+function Get-GameBitmap([switch]$MinimapOnly) {
     $script:ShotWhy = 'no-game'
-    # 클라이언트 단계/게임 실행 확인은 2초에 한 번만 (사진은 1초에 여러 장 요청되므로)
-    if (((Get-Date) - $script:ShotGate.at).TotalSeconds -ge 2) {
-        $phase = Get-LcuPhase
-        $script:ShotGate = @{ at = Get-Date; ok = (($phase -eq 'GameStart' -or $phase -eq 'InProgress') -and [bool](Get-GameProcess)) }
-    }
+    Update-ShotGate
     if (-not $script:ShotGate.ok) { return $null }
     $h = [GameWin]::FindWindow('RiotWindowClass', [NullString]::Value)
     if ($h -eq [IntPtr]::Zero) { return $null }
@@ -187,9 +232,18 @@ function Get-GameBitmap {
     [void][GameWin]::GetWindowRect($h, [ref]$r)
     $w = $r.Right - $r.Left; $hh = $r.Bottom - $r.Top
     if ($w -lt 100 -or $hh -lt 100) { return $null }
+    $x = $r.Left; $y = $r.Top
+    if ($MinimapOnly) {
+        # 게임 창 아래 구석의 정사각형만 (여유 6%)
+        $mm = $script:ShotGate.mm
+        $s = [int][Math]::Min($hh * 0.5, $hh * (0.14 + 0.052 * $mm.scale) * 1.06)
+        $x = if ($mm.flip) { $r.Left } else { $r.Right - $s }
+        $y = $r.Bottom - $s
+        $w = $s; $hh = $s
+    }
     $bmp = New-Object Drawing.Bitmap $w, $hh
     $g = [Drawing.Graphics]::FromImage($bmp)
-    try { $g.CopyFromScreen($r.Left, $r.Top, 0, 0, (New-Object Drawing.Size $w, $hh)) } finally { $g.Dispose() }
+    try { $g.CopyFromScreen($x, $y, 0, 0, (New-Object Drawing.Size $w, $hh)) } finally { $g.Dispose() }
     return $bmp
 }
 
@@ -264,10 +318,15 @@ function Get-MyTeamTop {
     return $null
 }
 
-# 게임 화면 사진 (폰 표시용). 빠르게 여러 장 보내도록 가로 960, 화질 60 (한 장 약 50KB)
+# 게임 화면 사진 (폰 표시용, 가로 최대 960 JPEG)
+# 로딩 중엔 화면 전체, 게임이 시작되면 미니맵만 (X-Shot 헤더로 어느 쪽인지 알려줌)
 $script:JpegEnc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+$script:ShotKind = 'full'
 function Get-GameShot {
-    $bmp = Get-GameBitmap
+    Update-ShotGate
+    $mini = [bool]$script:ShotGate.started
+    $script:ShotKind = if ($mini) { 'minimap' } else { 'full' }
+    $bmp = Get-GameBitmap -MinimapOnly:$mini
     if (-not $bmp) { return $null }
     $w = $bmp.Width; $hh = $bmp.Height
     $tw = [Math]::Min(960, $w); $th = [int]($hh * $tw / $w)
@@ -277,7 +336,7 @@ function Get-GameShot {
     $g2.DrawImage($bmp, 0, 0, $tw, $th); $g2.Dispose(); $bmp.Dispose()
     $enc = $script:JpegEnc
     $ep = New-Object Drawing.Imaging.EncoderParameters 1
-    $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]60)
+    $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]$(if ($mini) { 80 } else { 60 }))
     $ms = New-Object IO.MemoryStream
     $small.Save($ms, $enc, $ep); $small.Dispose()
     return $ms.ToArray()
@@ -309,11 +368,58 @@ $listener = New-Object Net.HttpListener
 $listener.Prefixes.Add("http://+:$Port/")
 $listener.Start()
 
-$ips = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress
+# 방화벽: 핸드폰이 들어올 수 있게 포트를 엶 (같은 이름의 규칙이 이미 있으면 그대로 둠)
+$fwName = if ($Port -eq 8765) { 'LoL Remote BanPick' } else { "LoL Remote BanPick ($Port)" }
+try {
+    if (-not (Get-NetFirewallRule -DisplayName $fwName -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -DisplayName $fwName -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow | Out-Null
+        Write-Host "방화벽에서 $Port 포트를 열었습니다 (규칙 이름: $fwName)" -ForegroundColor Green
+    }
+} catch { Write-Host "방화벽 규칙을 만들지 못했습니다: $_" -ForegroundColor DarkYellow }
+
+# 핸드폰이 접속할 주소: 인터넷에 연결된 랜카드(기본 게이트웨이가 있는 것)의 주소를 우선, 그중 공인 IP 를 먼저
+function Test-PrivateIp([string]$ip) { return $ip -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' }
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress)
+$gwIps = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { $_.IPv4Address.IPAddress })
+$mainIp = @($gwIps | Sort-Object { Test-PrivateIp $_ }) + @($ips) | Select-Object -First 1
+
+# QR 코드를 콘솔에 그림 (모듈 1칸 = 공백 2칸, 흰 배경/검은 배경). 둘레에 흰 여백 4칸
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'qrcode.cs')))
+function Show-Qr([string]$text) {
+    $m = [QrCode]::Encode($text)
+    $n = $m.GetLength(0); $q = 4
+    try {   # 창이 QR 보다 작으면 키움 (안 되면 그냥 둠)
+        $raw = $Host.UI.RawUI
+        $needW = ($n + 2 * $q) * 2 + 4; $needH = $n + 2 * $q + 12
+        $buf = $raw.BufferSize
+        if ($buf.Width -lt $needW) { $buf.Width = $needW; $raw.BufferSize = $buf }
+        $win = $raw.WindowSize; $max = $raw.MaxPhysicalWindowSize
+        $win.Width = [Math]::Min([Math]::Max($win.Width, $needW), $max.Width)
+        $win.Height = [Math]::Min([Math]::Max($win.Height, $needH), $max.Height)
+        $raw.WindowSize = $win
+    } catch {}
+    for ($y = -$q; $y -lt $n + $q; $y++) {
+        Write-Host '  ' -NoNewline
+        for ($x = -$q; $x -lt $n + $q; $x++) {
+            $dark = $x -ge 0 -and $y -ge 0 -and $x -lt $n -and $y -lt $n -and $m[$y, $x]
+            Write-Host '  ' -NoNewline -BackgroundColor $(if ($dark) { 'Black' } else { 'White' })
+        }
+        Write-Host ''
+    }
+}
+
+$mainUrl = "http://${mainIp}:$Port/?key=$AccessKey"
 Write-Host ''
 Write-Host '=== 롤 원격 밴픽 서버 실행 중 ===' -ForegroundColor Yellow
-foreach ($ip in $ips) { Write-Host "  핸드폰에서 열기:  http://${ip}:$Port/?key=$AccessKey" -ForegroundColor Cyan }
-Write-Host '  종료: Ctrl+C'
+Write-Host '  핸드폰 카메라로 아래 QR 코드를 찍으면 바로 접속됩니다 (키 입력 필요 없음)' -ForegroundColor Cyan
+Write-Host ''
+try { Show-Qr $mainUrl } catch { Write-Host "QR 코드를 그리지 못했습니다: $_" -ForegroundColor DarkYellow }
+Write-Host ''
+Write-Host "  QR 이 안 되면 주소 직접 입력:  $mainUrl" -ForegroundColor Cyan
+foreach ($ip in $ips | Where-Object { $_ -ne $mainIp }) { Write-Host "  (다른 주소: http://${ip}:$Port/?key=$AccessKey)" -ForegroundColor DarkCyan }
+if (Test-PrivateIp $mainIp) { Write-Host '  * 사설 IP 라서 핸드폰이 같은 와이파이/네트워크에 있어야 접속됩니다.' -ForegroundColor DarkYellow }
+Write-Host '  * QR 코드와 주소에는 접속 키가 들어 있으니 다른 사람에게 보여주지 마세요.' -ForegroundColor DarkYellow
+Write-Host '  종료: Ctrl+C 또는 창 닫기'
 Write-Host ''
 
 try {
@@ -358,7 +464,7 @@ try {
             }
             if ($path -eq '/api/screen.jpg') {
                 $img = Get-GameShot
-                if ($img) { Send-Response $ctx 200 'image/jpeg' $img @{ 'Cache-Control' = 'no-store' } }
+                if ($img) { Send-Response $ctx 200 'image/jpeg' $img @{ 'Cache-Control' = 'no-store'; 'X-Shot' = $script:ShotKind } }
                 else { Send-Response $ctx 404 'text/plain' ([Text.Encoding]::UTF8.GetBytes($script:ShotWhy)) @{ 'Cache-Control' = 'no-store' } }
                 continue
             }
